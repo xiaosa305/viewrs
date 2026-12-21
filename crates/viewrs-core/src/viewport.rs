@@ -333,6 +333,32 @@ impl ViewportTransform {
         true
     }
 
+    /// 小于视口的轴居中，其余轴限制在两边之间。无效输入或无需调整时返回 false。
+    pub fn clamp_pan(&mut self, image: ImageSize, viewport: ViewportSize) -> bool {
+        if image.validate().is_err() || viewport.validate().is_err() {
+            return false;
+        }
+        let dx = viewport.width - f64::from(image.width) * self.scale;
+        let dy = viewport.height - f64::from(image.height) * self.scale;
+        if !dx.is_finite() || !dy.is_finite() {
+            return false;
+        }
+        let axis = |offset: f64, space: f64| {
+            if space >= 0.0 {
+                space / 2.0
+            } else {
+                offset.clamp(space, 0.0)
+            }
+        };
+        let offset = ScreenVec {
+            x: axis(self.offset.x, dx),
+            y: axis(self.offset.y, dy),
+        };
+        let changed = self.offset != offset;
+        self.offset = offset;
+        changed
+    }
+
     pub fn keep_center_on_resize(&mut self, old: ViewportSize, new: ViewportSize) -> bool {
         if old.validate().is_err() || new.validate().is_err() {
             return false;
@@ -367,6 +393,56 @@ mod tests {
 
     fn close(a: f64, b: f64) {
         assert!((a - b).abs() < 1e-9, "{a} != {b}");
+    }
+
+    #[test]
+    fn clamps_each_axis_independently_and_centers_small_images() {
+        let mut t = actual();
+        t.pan_by(ScreenVec { x: 50.0, y: -30.0 });
+        assert!(t.clamp_pan(IMAGE, VIEW));
+        assert_eq!(t, actual());
+        assert!(!t.clamp_pan(IMAGE, VIEW));
+        t.zoom_at(ANCHOR, 5.0);
+        t.pan_by(ScreenVec {
+            x: -1000.0,
+            y: 500.0,
+        });
+        assert!(t.clamp_pan(IMAGE, VIEW));
+        assert_eq!(t.offset(), ScreenVec { x: -80.0, y: 20.0 });
+        t.zoom_at(ANCHOR, 100.0);
+        for (delta, x, y) in [(1e10, 0.0, 0.0), (-1e10, -4800.0, -2320.0)] {
+            t.pan_by(ScreenVec { x: delta, y: delta });
+            assert!(t.clamp_pan(IMAGE, VIEW));
+            assert_eq!(t.offset(), ScreenVec { x, y });
+        }
+    }
+
+    #[test]
+    fn invalid_pan_bounds_never_partially_update_offsets() {
+        let mut t = actual();
+        t.pan_by(ScreenVec { x: 1.0, y: 1.0 });
+        let before = t;
+        assert!(!t.clamp_pan(ImageSize { height: 0, ..IMAGE }, VIEW));
+        assert!(!t.clamp_pan(
+            IMAGE,
+            ViewportSize {
+                width: f64::NAN,
+                ..VIEW
+            }
+        ));
+        assert_eq!(t, before);
+        let limits = ZoomLimits::new(1.0, f64::MAX).unwrap();
+        let mut t = ViewportTransform::actual_size(IMAGE, VIEW, 1.0, limits).unwrap();
+        assert!(t.zoom_at(ScreenPoint { x: 0.0, y: 0.0 }, 1e305));
+        let before = t;
+        assert!(!t.clamp_pan(
+            ImageSize {
+                height: u32::MAX,
+                ..IMAGE
+            },
+            VIEW
+        ));
+        assert_eq!(t, before);
     }
 
     #[test]
