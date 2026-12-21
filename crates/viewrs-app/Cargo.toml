@@ -1,0 +1,20 @@
+[package]
+name = "viewrs-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "viewrs"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+viewrs-core.workspace = true
+viewrs-codec.workspace = true
+viewrs-edit.workspace = true
+viewrs-annotate.workspace = true
+
+[lints]
+workspace = true
