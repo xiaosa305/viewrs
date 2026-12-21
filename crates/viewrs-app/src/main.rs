@@ -24,7 +24,7 @@ fn main() -> eframe::Result {
     };
 
     eframe::run_native(
-        app.title(),
+        "viewrs",
         options,
         Box::new(move |cc| {
             if let Some(font) = font {
