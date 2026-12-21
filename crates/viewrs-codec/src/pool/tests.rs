@@ -1,0 +1,251 @@
+use std::{
+    sync::{Barrier, Weak, mpsc},
+    time::Duration,
+};
+
+use super::*;
+use crate::tests::Sample;
+
+const WAIT: Duration = Duration::from_secs(5);
+const WHITE: &[u8] = b"P1\n1 1\n0\n";
+
+fn config() -> DecodePoolConfig {
+    DecodePoolConfig {
+        worker_count: 0,
+        ..Default::default()
+    }
+}
+
+fn pause_after_decode(pool: &DecodePool) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (started, entered) = mpsc::channel();
+    let (release, resume) = mpsc::channel();
+    let resume = Mutex::new(resume);
+    *lock(&pool.shared.after_decode) = Some(Arc::new(move || {
+        started.send(()).unwrap();
+        lock(&resume).recv_timeout(WAIT).unwrap();
+    }));
+    (entered, release)
+}
+
+#[test]
+fn quick_switch_skips_pending_and_filters_late_and_general_events() {
+    let first = Sample::new("pbm", WHITE);
+    let latest = Sample::new("pbm", b"P1\n1 1\n1\n");
+    let (send, wake) = mpsc::channel();
+    let pool = DecodePool::new(DecodePoolConfig {
+        on_event: Some(Arc::new(move || send.send(()).unwrap())),
+        ..config()
+    })
+    .unwrap();
+    let (entered, release) = pause_after_decode(&pool);
+    let old = pool.request_current(first.0.clone());
+    entered.recv_timeout(WAIT).unwrap();
+    let queued = pool.request_current(first.0.clone());
+    let current = pool.request_current(latest.0.clone());
+    assert!(old < queued && queued < current);
+    assert!(
+        matches!(pool.try_recv(), Some(DecodeEvent::Cancelled { request_id, .. }) if request_id == queued)
+    );
+    assert!(
+        lock(&pool.shared.state)
+            .pending
+            .iter()
+            .all(|job| job.request_id != queued)
+    );
+    let cancelled = CancelToken::new();
+    cancelled.cancel();
+    pool.submit(first.0.clone(), cancelled);
+    assert_eq!(pool.active_request_id(), Some(current));
+    *lock(&pool.shared.after_decode) = None;
+    release.send(()).unwrap();
+    for _ in 0..4 {
+        wake.recv_timeout(WAIT).unwrap();
+    }
+    assert!(
+        matches!(pool.try_recv_current(), Some(DecodeEvent::Ready { request_id, image, .. })
+        if request_id == current && image.rgba8() == [0,0,0,255])
+    );
+    assert!(pool.try_recv_current().is_none());
+    assert!(pool.try_recv().is_none());
+    assert_eq!(pool.cache_stats().entry_count, 1);
+}
+
+#[test]
+fn callback_sees_published_events_and_file_changes_invalidate_cache() {
+    let sample = Sample::new("pbm", WHITE);
+    let weak = Arc::new(Mutex::new(Weak::<DecodePool>::new()));
+    let callback_pool = weak.clone();
+    let (send, receive) = mpsc::channel();
+    let pool = Arc::new(
+        DecodePool::new(DecodePoolConfig {
+            on_event: Some(Arc::new(move || {
+                let pool = lock(&callback_pool).upgrade().unwrap();
+                send.send(pool.try_recv_current()).unwrap();
+            })),
+            ..config()
+        })
+        .unwrap(),
+    );
+    *lock(&weak) = Arc::downgrade(&pool);
+    for (hit, width) in [(false, 1), (true, 1), (false, 2)] {
+        if width == 2 {
+            fs::write(&sample.0, b"P1\n2 1\n1 1\n").unwrap();
+        }
+        let id = pool.request_current(sample.0.clone());
+        assert!(matches!(receive.recv_timeout(WAIT).unwrap(),
+            Some(DecodeEvent::Ready { request_id, from_cache, image, .. })
+            if request_id == id && from_cache == hit && image.width() == width));
+    }
+    assert_eq!(pool.cache_stats().current_bytes, 8);
+    let id = pool.request_current(sample.0.with_extension("missing"));
+    assert!(matches!(receive.recv_timeout(WAIT).unwrap(),
+        Some(DecodeEvent::Failed { request_id, error: DecodeError::Io { path: Some(_), .. }, .. }) if request_id == id));
+    pool.set_cache_max_bytes(0);
+    assert_eq!(pool.cache_stats().entry_count, 0);
+}
+
+#[test]
+fn changed_during_decode_or_cancelled_never_enters_cache() {
+    let sample = Sample::new("pbm", WHITE);
+    let pool = DecodePool::new(config()).unwrap();
+    let token = CancelToken::new();
+    token.cancel();
+    let id = pool.submit(sample.0.clone(), token);
+    assert!(
+        matches!(pool.recv(), Some(DecodeEvent::Cancelled { request_id, .. }) if request_id == id)
+    );
+    assert_eq!(pool.cache_stats().current_bytes, 0);
+    let (entered, release) = pause_after_decode(&pool);
+    pool.submit(sample.0.clone(), CancelToken::new());
+    entered.recv_timeout(WAIT).unwrap();
+    fs::write(&sample.0, b"P1\n2 1\n0 0\n").unwrap();
+    release.send(()).unwrap();
+    assert!(matches!(
+        pool.recv(),
+        Some(DecodeEvent::Ready {
+            from_cache: false,
+            ..
+        })
+    ));
+    assert_eq!(pool.cache_stats().current_bytes, 0);
+}
+
+#[test]
+fn shutdown_unblocks_receiver_and_later_rejections_are_readable() {
+    let pool = Arc::new(DecodePool::new(config()).unwrap());
+    let reader = pool.clone();
+    let (send, receive) = mpsc::channel();
+    let thread = thread::spawn(move || send.send(reader.recv()).unwrap());
+    pool.shutdown();
+    assert!(receive.recv_timeout(WAIT).unwrap().is_none());
+    thread.join().unwrap();
+    let first = pool.submit("a".into(), CancelToken::new());
+    let second = pool.request_current("b".into());
+    assert!(first < second);
+    for id in [first, second] {
+        assert!(
+            matches!(pool.recv(), Some(DecodeEvent::Failed {request_id,error:DecodeError::PoolShutDown,..}) if request_id == id)
+        );
+    }
+    assert!(pool.recv().is_none());
+    assert!(lock(&pool.workers).is_empty());
+}
+
+#[test]
+fn drop_cancels_queued_and_running_then_joins() {
+    let sample = Sample::new("pbm", WHITE);
+    let (send, events) = mpsc::channel();
+    let pool = DecodePool::new(DecodePoolConfig {
+        on_event: Some(Arc::new(move || send.send(()).unwrap())),
+        ..config()
+    })
+    .unwrap();
+    let (entered, release) = pause_after_decode(&pool);
+    let running = CancelToken::new();
+    let queued = CancelToken::new();
+    pool.submit(sample.0.clone(), running.clone());
+    entered.recv_timeout(WAIT).unwrap();
+    pool.submit(sample.0.clone(), queued.clone());
+    let weak = Arc::downgrade(&pool.shared);
+    let (done, finished) = mpsc::channel();
+    let dropping = thread::spawn(move || {
+        drop(pool);
+        done.send(()).unwrap();
+    });
+    events.recv_timeout(WAIT).unwrap();
+    assert!(running.is_cancelled() && queued.is_cancelled());
+    release.send(()).unwrap();
+    finished.recv_timeout(WAIT).unwrap();
+    dropping.join().unwrap();
+    assert!(weak.upgrade().is_none());
+}
+
+#[test]
+fn concurrent_callback_shutdown_avoids_self_and_mutual_join() {
+    let sample = Sample::new("pbm", WHITE);
+    let weak = Arc::new(Mutex::new(Weak::<DecodePool>::new()));
+    let callback_pool = weak.clone();
+    let barrier = Barrier::new(2);
+    let (send, receive) = mpsc::channel();
+    let pool = Arc::new(
+        DecodePool::new(DecodePoolConfig {
+            worker_count: 2,
+            on_event: Some(Arc::new(move || {
+                let pool = lock(&callback_pool).upgrade().unwrap();
+                let result = pool.try_recv();
+                barrier.wait();
+                pool.shutdown();
+                send.send(result).unwrap();
+            })),
+            ..config()
+        })
+        .unwrap(),
+    );
+    *lock(&weak) = Arc::downgrade(&pool);
+    for _ in 0..2 {
+        pool.submit(sample.0.clone(), CancelToken::new());
+    }
+    for _ in 0..2 {
+        assert!(matches!(
+            receive.recv_timeout(WAIT).unwrap(),
+            Some(DecodeEvent::Ready { .. })
+        ));
+    }
+    assert!(pool.recv().is_none());
+    assert_eq!(lock(&pool.workers).len(), 2);
+    pool.shutdown();
+    assert!(lock(&pool.workers).is_empty());
+}
+
+#[test]
+fn concurrent_external_shutdown_waits_for_worker_exit() {
+    let sample = Sample::new("pbm", WHITE);
+    let pool = Arc::new(DecodePool::new(config()).unwrap());
+    let (entered, release) = pause_after_decode(&pool);
+    pool.request_current(sample.0.clone());
+    entered.recv_timeout(WAIT).unwrap();
+    let (done, finished) = mpsc::channel();
+    let mut closers = Vec::new();
+    for _ in 0..2 {
+        let pool = pool.clone();
+        let done = done.clone();
+        closers.push(thread::spawn(move || {
+            pool.shutdown();
+            done.send(lock(&pool.shared.results).1).unwrap();
+        }));
+    }
+    // 确认回收线程已取得句柄锁并等待被钩子拦住的工作线程。
+    let deadline = std::time::Instant::now() + WAIT;
+    while pool.workers.try_lock().is_ok() {
+        assert!(std::time::Instant::now() < deadline);
+        thread::yield_now();
+    }
+    assert!(finished.try_recv().is_err());
+    release.send(()).unwrap();
+    for closer in closers {
+        assert!(finished.recv_timeout(WAIT).unwrap());
+        closer.join().unwrap();
+    }
+    assert!(matches!(pool.recv(), Some(DecodeEvent::Cancelled { .. })));
+    assert!(pool.recv().is_none());
+}
