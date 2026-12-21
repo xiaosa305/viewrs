@@ -6,6 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+image.workspace = true
 viewrs-core.workspace = true
 
 [lints]

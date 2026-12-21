@@ -1,0 +1,112 @@
+use std::{
+    fs::File,
+    io::{Cursor, Read},
+    path::Path,
+};
+
+use image::{DynamicImage, ImageDecoder, ImageError, ImageReader, Limits, metadata::Orientation};
+use viewrs_core::ImageSize;
+
+use crate::{CancelToken, DecodeError, DecodeLimits, DecodedImage, ImageFormat};
+
+pub fn decode_path(
+    path: &Path,
+    limits: &DecodeLimits,
+    cancel: &CancelToken,
+) -> Result<DecodedImage, DecodeError> {
+    cancel.check()?;
+    let io_error = |source| DecodeError::Io {
+        path: Some(path.to_owned()),
+        source,
+    };
+    let mut bytes = Vec::new();
+    // 多读一个字节区分刚好达到上限和输入超限，避免依赖可能变化的文件长度。
+    File::open(path)
+        .map_err(io_error)?
+        .take(limits.max_alloc_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    cancel.check()?;
+    let hint = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .and_then(ImageFormat::from_extension);
+    decode_bytes(&bytes, hint, limits, cancel)
+}
+
+pub fn decode_bytes(
+    bytes: &[u8],
+    hint_format: Option<ImageFormat>,
+    limits: &DecodeLimits,
+    cancel: &CancelToken,
+) -> Result<DecodedImage, DecodeError> {
+    cancel.check()?;
+    if bytes.len() as u64 > limits.max_alloc_bytes {
+        return Err(DecodeError::LimitExceeded);
+    }
+    let mut reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|source| DecodeError::Io { path: None, source })?;
+    let format = match reader.format() {
+        Some(guessed) => ImageFormat::from_format(guessed),
+        None => hint_format,
+    }
+    .ok_or(DecodeError::UnsupportedFormat)?;
+    reader.set_format(format.format());
+    let mut bounds = Limits::default();
+    bounds.max_image_width = Some(limits.max_width);
+    bounds.max_image_height = Some(limits.max_height);
+    bounds.max_alloc = Some(limits.max_alloc_bytes);
+    reader.limits(bounds);
+    let mut decoder = reader.into_decoder().map_err(decode_error)?;
+    cancel.check()?;
+
+    let (width, height) = decoder.dimensions();
+    if width == 0 || height == 0 {
+        return Err(DecodeError::InvalidDimensions);
+    }
+    let pixels = u64::from(width) * u64::from(height);
+    let bytes_per_pixel = u64::from(decoder.color_type().bytes_per_pixel()).max(4);
+    let budget = limits.max_alloc_bytes.min(isize::MAX as u64);
+    if pixels > budget / bytes_per_pixel {
+        return Err(DecodeError::LimitExceeded);
+    }
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    if matches!(
+        orientation,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    ) && (width > limits.max_height || height > limits.max_width)
+    {
+        return Err(DecodeError::LimitExceeded);
+    }
+    cancel.check()?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
+    cancel.check()?;
+    image.apply_orientation(orientation);
+    cancel.check()?;
+    let rgba = image.into_rgba8();
+    cancel.check()?;
+    let size = ImageSize {
+        width: rgba.width(),
+        height: rgba.height(),
+    };
+    if rgba.len() as u64 != pixels * 4 || u64::from(size.width) * u64::from(size.height) != pixels {
+        return Err(DecodeError::InvalidDimensions);
+    }
+    Ok(DecodedImage {
+        size,
+        rgba8: rgba.into_raw(),
+        format,
+        orientation: orientation.into(),
+    })
+}
+
+fn decode_error(error: ImageError) -> DecodeError {
+    match error {
+        ImageError::Limits(_) => DecodeError::LimitExceeded,
+        _ => DecodeError::DecodeFailed(error.to_string()),
+    }
+}
