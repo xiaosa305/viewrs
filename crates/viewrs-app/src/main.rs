@@ -55,3 +55,41 @@ fn main() -> eframe::Result {
         }),
     )
 }
+
+#[cfg(test)]
+mod packaging_tests {
+    #[test]
+    fn manifest_declares_windows_settings_and_package_version() {
+        let manifest = include_str!("../../../packaging/windows/app.manifest");
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(manifest.contains(&format!(r#"version="{version}.0""#)));
+        for setting in [
+            "PerMonitorV2",
+            ">true/pm</dpiAware>",
+            r#"level="asInvoker""#,
+            "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}",
+            ">true</longPathAware>",
+        ] {
+            assert!(manifest.contains(setting), "missing {setting}");
+        }
+    }
+
+    #[test]
+    fn installer_matches_package_version_and_omits_file_associations() {
+        let installer = include_str!("../../../packaging/windows/viewrs.iss");
+        let version = env!("CARGO_PKG_VERSION");
+        assert!(installer.contains(&format!(r#"#define AppVersion "{version}""#)));
+        for required in [
+            "x64compatible",
+            "viewrs.exe",
+            "LICENSE",
+            "compiler:Default.isl",
+        ] {
+            assert!(installer.contains(required), "missing {required}");
+        }
+        let lowercase = installer.to_ascii_lowercase();
+        for forbidden in ["[registry]", "registeredapplications", "progid"] {
+            assert!(!lowercase.contains(forbidden), "unexpected {forbidden}");
+        }
+    }
+}

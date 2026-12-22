@@ -37,3 +37,7 @@
 - 屏幕空间以 egui 逻辑点为单位，原点在视口内容区左上角。两个空间均向右为 X 正向、向下为 Y 正向。
 - 由 core 的 `ViewportTransform` 统一维护双向变换。缩放以逻辑点每像素表示，平移用逻辑点。输入先逆变换到原图空间，绘制时正变换到屏幕空间。DPI 比例仅用于逻辑点和设备像素之间的换算。
 - 适配窗口按 ShrinkToFit 计算，最大为物理像素 1:1。画布尺寸变化时重新适配，自由缩放状态下保留原视野中心。小于画布的轴居中，其他轴限制在图像边界内。
+
+## Windows 打包
+
+P1-T4 在 `packaging/windows/` 提供高 DPI 清单 `app.manifest`、初版 Inno Setup 脚本 `viewrs.iss` 和打包脚本 `package.ps1`。`crates/viewrs-app/build.rs` 仅在 Windows MSVC 目标下通过链接器将清单嵌入 `viewrs.exe`，启用 Per-Monitor V2。打包脚本将便携 ZIP 和安装包输出到 `target/package/`。
