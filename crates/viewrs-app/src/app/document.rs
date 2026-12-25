@@ -3,8 +3,8 @@ use std::sync::Arc;
 use eframe::egui;
 use viewrs_annotate::{AnnotateCommand, AnnotationDocument};
 use viewrs_codec::DecodedImage;
-use viewrs_core::{Command, CommandStack, ImageSize, RgbaBuffer};
-use viewrs_edit::EditCommand;
+use viewrs_core::{CancelToken, Command, CommandStack, ImageSize, RgbaBuffer};
+use viewrs_edit::{EditCommand, EditError};
 
 use super::worker::{Job, Worker};
 use crate::i18n::Key;
@@ -12,6 +12,7 @@ use crate::i18n::Key;
 pub(super) struct DocumentState {
     pub pixels: RgbaBuffer,
     pub annotations: AnnotationDocument,
+    pub cancel: CancelToken,
 }
 
 pub(super) enum DocumentCommand {
@@ -26,23 +27,37 @@ pub(super) enum DocumentCommand {
 
 impl DocumentCommand {
     fn transition(&mut self, state: &mut DocumentState, apply: bool) -> Result<(), Key> {
-        fn run<T>(cmd: &mut impl Command<T>, target: &mut T, apply: bool) -> Result<(), Key> {
+        let run_edit = |edit: &mut EditCommand, pixels: &mut RgbaBuffer| {
             if apply {
-                cmd.apply(target)
+                edit.apply_with_cancel(pixels, &state.cancel)
             } else {
-                cmd.undo(target)
+                edit.undo_with_cancel(pixels, &state.cancel)
             }
-            .map_err(|_| Key::EditFailed)
-        }
-
+            .map_err(|error| {
+                if error == EditError::Cancelled {
+                    Key::Cancelled
+                } else {
+                    Key::EditFailed
+                }
+            })
+        };
+        let run_annotation =
+            |cmd: &mut AnnotateCommand, annotations: &mut AnnotationDocument, apply: bool| {
+                if apply {
+                    cmd.apply(annotations)
+                } else {
+                    cmd.undo(annotations)
+                }
+                .map_err(|_| Key::EditFailed)
+            };
         match self {
-            Self::Edit(edit) => run(edit, &mut state.pixels, apply),
-            Self::Annotate(annotate) => run(annotate, &mut state.annotations, apply),
+            Self::Edit(edit) => run_edit(edit, &mut state.pixels),
+            Self::Annotate(annotate) => run_annotation(annotate, &mut state.annotations, apply),
             Self::GeometryAndAnnotate { edit, annotate } => {
                 // 几何命令只使用 replace_all。先交换标注快照，像素失败时反向交换无需再次分配。
-                run(annotate, &mut state.annotations, apply)?;
-                if let Err(error) = run(edit, &mut state.pixels, apply) {
-                    run(annotate, &mut state.annotations, !apply)?;
+                run_annotation(annotate, &mut state.annotations, apply)?;
+                if let Err(error) = run_edit(edit, &mut state.pixels) {
+                    run_annotation(annotate, &mut state.annotations, !apply)?;
                     return Err(error);
                 }
                 Ok(())
@@ -91,6 +106,7 @@ impl WorkingDocument {
             state: DocumentState {
                 pixels: source.as_rgba_buffer().clone(),
                 annotations: AnnotationDocument::default(),
+                cancel: CancelToken::new(),
             },
             history: CommandStack::default(),
         }

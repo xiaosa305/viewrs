@@ -155,3 +155,39 @@ fn invalid_targets_leave_the_command_reusable_and_pixels_intact() -> Result<(), 
     }
     Ok(())
 }
+
+#[test]
+fn cancelled_inverse_operations_can_retry_apply_undo_and_redo() -> Result<(), EditError> {
+    let source = sample()?;
+    let cancelled = CancelToken::new();
+    cancelled.cancel();
+    for mut command in [
+        EditCommand::rotate(&source, QuarterTurn::Cw90),
+        EditCommand::flip(&source, FlipAxis::Horizontal),
+    ] {
+        let mut image = source.clone();
+        assert_eq!(
+            command.apply_with_cancel(&mut image, &cancelled),
+            Err(EditError::Cancelled)
+        );
+        assert_eq!(image, source);
+        command.apply_with_cancel(&mut image, &CancelToken::new())?;
+        let after = image.clone();
+        assert_ne!(image, source);
+        assert_eq!(
+            command.undo_with_cancel(&mut image, &cancelled),
+            Err(EditError::Cancelled)
+        );
+        assert_eq!(image, after);
+        command.undo_with_cancel(&mut image, &CancelToken::new())?;
+        assert_eq!(image, source);
+        assert_eq!(
+            command.apply_with_cancel(&mut image, &cancelled),
+            Err(EditError::Cancelled)
+        );
+        assert_eq!(image, source);
+        command.apply_with_cancel(&mut image, &CancelToken::new())?;
+        assert_eq!(image, after);
+    }
+    Ok(())
+}

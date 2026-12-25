@@ -46,7 +46,7 @@ pub(super) enum Action {
 }
 
 pub(super) struct View {
-    transform: ViewportTransform,
+    pub transform: ViewportTransform,
     mode: Mode,
     viewport: ViewportSize,
     ppp: f64,
@@ -132,6 +132,7 @@ impl View {
         response: &egui::Response,
         image: ImageSize,
         mut action: Option<Action>,
+        pan: bool,
     ) {
         let canvas = response.rect;
         let center = canvas.size() * 0.5;
@@ -139,7 +140,10 @@ impl View {
             self.drag = None;
             return;
         }
-        if response.double_clicked() {
+        if !pan {
+            self.drag = None;
+        }
+        if pan && response.double_clicked() {
             action = Some(if self.mode == Mode::Fit {
                 Action::Actual
             } else {
@@ -188,6 +192,9 @@ impl View {
                         pressed,
                         ..
                     } => {
+                        if !pan {
+                            continue;
+                        }
                         if pressed {
                             self.drag = canvas.contains(pos).then_some(Drag {
                                 last: pos,
@@ -203,6 +210,13 @@ impl View {
                         self.drag = None
                     }
                     egui::Event::MouseWheel { unit, delta, .. } => {
+                        if input
+                            .pointer
+                            .hover_pos()
+                            .is_some_and(|pos| !canvas.contains(pos))
+                        {
+                            continue;
+                        }
                         let steps = f64::from(delta.y)
                             * match unit {
                                 MouseWheelUnit::Line => 1.0,
@@ -231,6 +245,7 @@ impl Canvas {
         ui: &mut egui::Ui,
         image: Option<&EditSession>,
         action: Option<Action>,
+        pan: bool,
     ) -> Rect {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
@@ -256,7 +271,7 @@ impl Canvas {
             return canvas;
         };
         view.resize(image.size, viewport, ppp);
-        view.interact(&response, image.size, action);
+        view.interact(&response, image.size, action, pan);
         if let Some(bounds) = view.transform.image_bounds_in_screen(image.size) {
             let absolute = |p: ScreenPoint| canvas.min + egui::vec2(p.x as f32, p.y as f32);
             let rect = Rect::from_min_max(absolute(bounds.min), absolute(bounds.max));
@@ -320,7 +335,7 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| {
                 let (response, _) =
                     ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
-                view.interact(&response, image, None);
+                view.interact(&response, image, None, true);
             });
             output.textures_delta.clear();
         }

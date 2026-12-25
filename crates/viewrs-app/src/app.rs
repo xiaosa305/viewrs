@@ -1,6 +1,7 @@
 mod canvas;
 mod document;
 mod guard;
+mod pixel;
 mod scan;
 mod viewer;
 mod worker;
@@ -14,7 +15,9 @@ use crate::i18n::{Key, text};
 use canvas::{Action, Background, Canvas};
 use document::EditSession;
 use guard::PendingAction;
+use pixel::PixelTools;
 use viewer::Viewer;
+use worker::{EditRequest, Job};
 
 pub struct Viewrs {
     config: AppConfig,
@@ -23,6 +26,8 @@ pub struct Viewrs {
     paths: Vec<PathBuf>,
     viewer: Viewer,
     canvas: Canvas,
+    pixel: PixelTools,
+    max_dimension: u32,
     fullscreen: bool,
     on_top: bool,
     last_title: String,
@@ -48,6 +53,8 @@ impl Viewrs {
             first_frame: None,
             viewer: Viewer::new(ctx, max_dimension)?,
             canvas: Canvas::default(),
+            pixel: PixelTools::default(),
+            max_dimension,
             fullscreen: false,
             on_top: false,
         })
@@ -76,7 +83,32 @@ impl Viewrs {
     }
 
     fn editable(&self) -> bool {
-        self.pending.is_none() && !self.viewer.loading() && !self.busy() && self.session().is_some()
+        self.pending.is_none()
+            && !self.pixel.modal()
+            && !self.viewer.loading()
+            && !self.busy()
+            && self.session().is_some()
+    }
+
+    fn edit(&mut self, ctx: &egui::Context, request: EditRequest) {
+        if !self.editable() {
+            return;
+        }
+        if let EditRequest::Resize(size, _) = &request
+            && (size.width == 0
+                || size.height == 0
+                || size.width.max(size.height) > self.max_dimension)
+        {
+            self.viewer.error = Some(Key::InvalidSize);
+            return;
+        }
+        let geometry = !matches!(&request, EditRequest::Mosaic(..) | EditRequest::Blur(..));
+        if let Some(image) = &mut self.viewer.current_image {
+            self.viewer.error = image.session.start(ctx, Job::Edit(request)).err();
+            if geometry && self.viewer.error.is_none() {
+                self.pixel = PixelTools::default();
+            }
+        }
     }
 
     fn history(&mut self, ctx: &egui::Context, redo: bool) {
@@ -98,6 +130,7 @@ impl Viewrs {
             if let Some(result) = image.session.poll(ctx) {
                 self.viewer.error = result.err();
                 if image.session.size != size {
+                    self.pixel = PixelTools::default();
                     self.canvas.view = None;
                 }
                 self.resume_pending(ctx);
@@ -154,6 +187,18 @@ impl Viewrs {
             return;
         }
         match key {
+            Escape if self.busy() => {
+                if let Some(session) = self.session() {
+                    session.worker.cancel();
+                }
+            }
+            Enter | Escape if self.pixel.active() && self.editable() && !repeat => {
+                if let Some(size) = self.session().map(|session| session.size)
+                    && let Some(request) = self.pixel.key(key, size)
+                {
+                    self.edit(ctx, request);
+                }
+            }
             ArrowRight | PageDown | ArrowLeft | PageUp | Home | End => {
                 self.request(ctx, PendingAction::Navigate(key))
             }
@@ -176,10 +221,10 @@ impl Viewrs {
         let language = self.config.language;
         let label = |key| text(language, key);
         egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.spacing_mut().interact_size.y = 28.0;
-            ui.spacing_mut().button_padding.x = 8.0;
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 24.0;
+            ui.spacing_mut().button_padding.x = 5.0;
+            ui.spacing_mut().item_spacing.x = 4.0;
+            Self::tool_row(ui, "viewer", |ui| {
                 let loaded = self.viewer.current_image.is_some();
                 if loaded {
                     for (key, redo, enabled) in [
@@ -254,7 +299,34 @@ impl Viewrs {
                     self.switch_language();
                 }
             });
+            if let Some(size) = self.session().map(|session| session.size) {
+                let ready = self.editable();
+                ui.add_enabled_ui(ready, |ui| {
+                    let request =
+                        Self::tool_row(ui, "pixel", |ui| self.pixel.toolbar(ui, language, size));
+                    if let Some(request) = request {
+                        self.edit(ui.ctx(), request);
+                    } else if self.pixel.active()
+                        && let Some(request) = Self::tool_row(ui, "pixel-parameters", |ui| {
+                            self.pixel.parameters(ui, language, size)
+                        })
+                    {
+                        self.edit(ui.ctx(), request);
+                    }
+                });
+            }
         });
+    }
+
+    fn tool_row<R>(
+        ui: &mut egui::Ui,
+        id: &'static str,
+        contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> R {
+        egui::ScrollArea::horizontal()
+            .id_salt(id)
+            .show(ui, |ui| ui.horizontal(contents).inner)
+            .inner
     }
 
     fn status(&self, ui: &egui::Ui, canvas: egui::Rect) {
@@ -324,7 +396,10 @@ impl Viewrs {
                 self.fullscreen = fullscreen;
             }
             ctx.input(|input| {
-                if self.pending.is_none() && !input.raw.dropped_files.is_empty() {
+                if self.pending.is_none()
+                    && !self.pixel.modal()
+                    && !input.raw.dropped_files.is_empty()
+                {
                     self.paths = input
                         .raw
                         .dropped_files
@@ -339,7 +414,12 @@ impl Viewrs {
             self.request(&ctx, PendingAction::Open(paths));
         }
         let mut action = None;
-        if ctx.current_pass_index() == 0 && !ctx.egui_wants_keyboard_input() {
+        let popup = egui::Popup::is_any_open(&ctx);
+        if ctx.current_pass_index() == 0
+            && !ctx.egui_wants_keyboard_input()
+            && !self.pixel.modal()
+            && !popup
+        {
             let keys = ctx.input(|input| {
                 input
                     .events
@@ -364,9 +444,10 @@ impl Viewrs {
             }
         }
         if self.viewer.poll(&ctx) {
+            self.pixel = PixelTools::default();
             self.canvas.view = None;
         }
-        if self.pending.is_some() {
+        if self.pending.is_some() || self.pixel.modal() {
             ui.disable();
         }
         if !self.fullscreen {
@@ -376,6 +457,9 @@ impl Viewrs {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
+                if popup || egui::Popup::is_any_open(&ctx) || self.pixel.modal() {
+                    ui.disable();
+                }
                 let percent = self.canvas.percent();
                 let canvas = self.canvas.paint(
                     ui,
@@ -384,7 +468,21 @@ impl Viewrs {
                         .as_ref()
                         .map(|image| &image.session),
                     action,
+                    !self.pixel.active(),
                 );
+                if self.pixel.active()
+                    && self.editable()
+                    && ui.is_enabled()
+                    && let Some(view) = &self.canvas.view
+                    && let Some(size) = self.session().map(|s| s.size)
+                    && canvas.is_positive()
+                {
+                    if let Some(request) = self.pixel.paint(ui, canvas, view.transform, size) {
+                        self.edit(&ctx, request);
+                    }
+                } else {
+                    self.pixel.cancel_drag();
+                }
                 if percent != self.canvas.percent() {
                     ctx.request_repaint();
                 }
@@ -404,6 +502,15 @@ impl Viewrs {
                 egui::FontId::proportional(18.0),
                 Color32::WHITE,
             );
+        }
+        if self.pending.is_none()
+            && self.pixel.modal()
+            && let Some(size) = self.session().map(|session| session.size)
+            && let Some(request) =
+                self.pixel
+                    .dialog(&ctx, self.config.language, size, self.max_dimension)
+        {
+            self.edit(&ctx, request);
         }
         self.unsaved_dialog(&ctx);
         if first {

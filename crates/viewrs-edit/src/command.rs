@@ -1,9 +1,10 @@
 use viewrs_core::{CancelToken, Command, ImageSize, PixelRect, RgbaBuffer};
 
 use crate::{
-    EditError, FlipAxis, PixelRegion, QuarterTurn, ResampleFilter, crop_with_cancel, flip,
+    EditError, FlipAxis, PixelRegion, QuarterTurn, ResampleFilter, check_cancelled,
+    crop_with_cancel, flip_with_cancel,
     local::{blur_patch, mosaic_patch},
-    resize, rotate,
+    resize, rotate_with_cancel,
 };
 
 /// 命令针对构造时的图像版本，调用方须在该版本上首次执行。
@@ -108,7 +109,31 @@ impl EditCommand {
         Ok(Self::new(source, Operation::Patch(Patch { rect, buffer })))
     }
 
-    fn transition(&mut self, target: &mut RgbaBuffer, apply: bool) -> Result<(), EditError> {
+    /// 在执行或重做时使用本次任务的取消令牌。失败时命令和像素均保持原状。
+    pub fn apply_with_cancel(
+        &mut self,
+        target: &mut RgbaBuffer,
+        cancel: &CancelToken,
+    ) -> Result<(), EditError> {
+        self.transition(target, true, cancel)
+    }
+
+    /// 撤销使用独立的任务令牌，允许取消后再次撤销。
+    pub fn undo_with_cancel(
+        &mut self,
+        target: &mut RgbaBuffer,
+        cancel: &CancelToken,
+    ) -> Result<(), EditError> {
+        self.transition(target, false, cancel)
+    }
+
+    fn transition(
+        &mut self,
+        target: &mut RgbaBuffer,
+        apply: bool,
+        cancel: &CancelToken,
+    ) -> Result<(), EditError> {
+        check_cancelled(cancel)?;
         if self.applied == apply {
             return Err(EditError::InvalidParameter);
         }
@@ -119,9 +144,9 @@ impl EditCommand {
             Operation::Replace(buffer) => std::mem::swap(buffer, target),
             Operation::Rotate(turn) => {
                 let direction = if apply { *turn } else { turn.inverse() };
-                *target = rotate(target, direction)?;
+                *target = rotate_with_cancel(target, direction, cancel)?;
             }
-            Operation::Flip(axis) => *target = flip(target, *axis)?,
+            Operation::Flip(axis) => *target = flip_with_cancel(target, *axis, cancel)?,
             Operation::Patch(patch) => patch.exchange(target)?,
         }
         self.expected = target.size();
@@ -134,11 +159,11 @@ impl Command<RgbaBuffer> for EditCommand {
     type Error = EditError;
 
     fn apply(&mut self, target: &mut RgbaBuffer) -> Result<(), EditError> {
-        self.transition(target, true)
+        self.apply_with_cancel(target, &CancelToken::new())
     }
 
     fn undo(&mut self, target: &mut RgbaBuffer) -> Result<(), EditError> {
-        self.transition(target, false)
+        self.undo_with_cancel(target, &CancelToken::new())
     }
 
     fn estimated_bytes(&self) -> usize {

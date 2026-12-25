@@ -14,7 +14,6 @@ use viewrs_edit::{EditCommand, FlipAxis, PixelRegion, QuarterTurn, ResampleFilte
 use super::document::{DocumentCommand, DocumentState, WorkingDocument};
 use crate::i18n::Key;
 
-#[allow(dead_code)]
 pub(super) enum EditRequest {
     Crop(PixelRect),
     Rotate(QuarterTurn),
@@ -80,7 +79,6 @@ impl EditRequest {
 pub(super) enum Job {
     Undo,
     Redo,
-    #[cfg_attr(not(test), allow(dead_code))]
     Edit(EditRequest),
 }
 
@@ -94,6 +92,7 @@ impl Job {
             return Err(Key::Cancelled);
         }
         let WorkingDocument { state, history } = work;
+        state.cancel = cancel.clone();
         match self {
             Self::Undo => {
                 history.undo(state)?;

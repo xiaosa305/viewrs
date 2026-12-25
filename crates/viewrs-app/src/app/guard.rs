@@ -39,6 +39,7 @@ impl Viewrs {
         if let Some(image) = &mut self.viewer.current_image {
             image.session.discard();
             self.canvas.view = None;
+            self.pixel = Default::default();
         }
         self.resume_pending(ctx);
     }

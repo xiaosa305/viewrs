@@ -360,10 +360,10 @@ use viewrs_annotate::{AnnotateCommand, AnnotationKind};
 use viewrs_core::{
     CancelToken, Command, CommandStack, ImagePoint, ImageSize, PixelRect, RgbaBuffer,
 };
-use worker::{EditRequest, Job};
 
 fn annotated_state() -> DocumentState {
     let mut state = DocumentState {
+        cancel: CancelToken::new(),
         pixels: RgbaBuffer::new(
             ImageSize {
                 width: 3,
@@ -589,4 +589,203 @@ fn dirty_close_is_vetoed_and_resumes_only_after_discard() {
             .any(|command| matches!(command, ViewportCommand::Close))
     );
     assert!(!app.dirty());
+}
+
+#[test]
+fn geometry_jobs_transform_annotations_atomically_and_allow_retry_after_cancellation() {
+    use viewrs_edit::{FlipAxis, QuarterTurn, ResampleFilter};
+    let mut base = annotated_state();
+    let mut item = base.annotations.annotations()[0].clone();
+    if let AnnotationKind::Callout { center, .. } = &mut item.kind {
+        center.y = 0.25;
+    }
+    AnnotateCommand::update(item, None)
+        .apply(&mut base.annotations)
+        .unwrap();
+    let mut history = CommandStack::default();
+    let initial = base.annotations.clone();
+    let original = base.pixels.clone();
+    for (request, x, y) in [
+        (EditRequest::Rotate(QuarterTurn::Cw90), 0.75, 2.5),
+        (EditRequest::Rotate(QuarterTurn::Ccw90), 0.25, 0.5),
+        (EditRequest::Flip(FlipAxis::Horizontal), 0.5, 0.25),
+        (EditRequest::Flip(FlipAxis::Vertical), 2.5, 0.75),
+        (
+            EditRequest::Resize(
+                ImageSize {
+                    width: 6,
+                    height: 4,
+                },
+                ResampleFilter::Nearest,
+            ),
+            5.0,
+            1.0,
+        ),
+    ] {
+        let command = request.prepare(&base, &CancelToken::new()).unwrap();
+        history.execute(command, &mut base).unwrap();
+        let after = base.pixels.clone();
+        let transformed = base.annotations.clone();
+        assert!(
+            matches!(transformed.annotations()[0].kind,AnnotationKind::Callout{center,..} if center==ImagePoint{x,y})
+        );
+        base.cancel.cancel();
+        assert_eq!(history.undo(&mut base), Err(Key::Cancelled));
+        assert_eq!(base.annotations, transformed);
+        assert_eq!(base.pixels, after);
+        base.cancel = CancelToken::new();
+        assert!(history.undo(&mut base).unwrap());
+        assert_eq!(base.annotations, initial);
+        assert_eq!(base.pixels, original);
+        base.cancel.cancel();
+        assert_eq!(history.redo(&mut base), Err(Key::Cancelled));
+        assert_eq!(base.annotations, initial);
+        assert_eq!(base.pixels, original);
+        base.cancel = CancelToken::new();
+        assert!(history.redo(&mut base).unwrap());
+        assert_eq!(base.annotations, transformed);
+        assert_eq!(base.pixels, after);
+        assert!(history.undo(&mut base).unwrap());
+    }
+}
+
+#[test]
+fn local_edits_support_brush_and_rectangle_and_leave_annotations_unchanged() {
+    use viewrs_edit::PixelRegion;
+    let mut state = annotated_state();
+    state.pixels = RgbaBuffer::new(
+        ImageSize {
+            width: 3,
+            height: 1,
+        },
+        vec![0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255],
+    )
+    .unwrap();
+    let original = state.pixels.clone();
+    let annotations = state.annotations.clone();
+    for region in [
+        PixelRegion::Rect(PixelRect {
+            x: 0,
+            y: 0,
+            width: 3,
+            height: 1,
+        }),
+        PixelRegion::BrushStroke {
+            points: vec![ImagePoint { x: 1.5, y: 0.5 }],
+            radius: 3.0,
+        },
+    ] {
+        for request in [
+            EditRequest::Mosaic(region.clone(), 3),
+            EditRequest::Blur(region.clone(), 1),
+        ] {
+            let mut command = request.prepare(&state, &CancelToken::new()).unwrap();
+            state.cancel.cancel();
+            assert_eq!(command.apply(&mut state), Err(Key::Cancelled));
+            assert_eq!(state.pixels, original);
+            state.cancel = CancelToken::new();
+            command.apply(&mut state).unwrap();
+            assert_ne!(state.pixels, original);
+            assert_eq!(state.annotations, annotations);
+            command.undo(&mut state).unwrap();
+            assert_eq!(state.pixels, original);
+        }
+    }
+}
+
+fn click_tool(ctx: &egui::Context, app: &mut Viewrs, key: Key) {
+    let mut output = ctx.run_ui(Default::default(), |ui| app.show(ui));
+    output.textures_delta.clear();
+    let label = text(app.config.language, key);
+    let pos = output
+        .shapes
+        .iter()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            events: vec![egui::Event::PointerMoved(pos), button(true), button(false)],
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    output.textures_delta.clear();
+}
+
+#[test]
+fn pixel_toolbar_clicks_submit_once_and_resize_modal_blocks_shortcuts() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    app.switch_language();
+    click_tool(&ctx, &mut app, Key::RotateRight);
+    settle_job(&ctx, &mut app);
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .history
+            .undo_len(),
+        1
+    );
+    click_tool(&ctx, &mut app, Key::Resize);
+    assert!(app.pixel.modal());
+    let before = app.canvas.percent();
+    for key in [
+        InputKey::ArrowRight,
+        InputKey::B,
+        InputKey::Plus,
+        InputKey::T,
+    ] {
+        frame(&ctx, &mut app, Some(key), false);
+    }
+    assert!(app.pending.is_none());
+    assert!(!app.on_top);
+    assert_eq!(app.canvas.background, Background::Checkerboard);
+    assert_eq!(app.canvas.percent(), before);
+    frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    assert!(!app.pixel.modal());
+    app.edit(
+        &ctx,
+        EditRequest::Resize(
+            ImageSize {
+                width: 8193,
+                height: 1,
+            },
+            viewrs_edit::ResampleFilter::Nearest,
+        ),
+    );
+    assert_eq!(app.viewer.error, Some(Key::InvalidSize));
+    assert!(!app.busy());
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Crop);
+    assert!(app.pixel.active());
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                Default::default(),
+                egui::vec2(320.0, 240.0),
+            )),
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    output.textures_delta.clear();
+    let texture = app.session().unwrap().texture.id();
+    assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Mesh(mesh) if mesh.texture_id==texture && shape.clip_rect.height()>100.0)));
+    frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    assert!(!app.pixel.active());
 }
