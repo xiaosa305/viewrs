@@ -14,7 +14,7 @@ pub use geometry::{
     hit_test_handle, transform_annotations, transform_annotations_with_cancel, translate,
 };
 pub use model::{Annotation, AnnotationDocument, AnnotationId, AnnotationKind, AnnotationStyle};
-pub use raster::{RasterFontRef, composite_annotations};
+pub use raster::{PositionedGlyph, RasterFontRef, composite_annotations, layout_annotation_text};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AnnotateError {

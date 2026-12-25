@@ -4,15 +4,15 @@ use eframe::egui::{self, Key as InputKey};
 use viewrs_codec::{
     CancelToken, DecodeError, DecodeEvent, DecodePool, DecodePoolConfig, DecodeRequestId,
 };
-use viewrs_core::{DirectoryIndex, ImageSize, WrapMode};
+use viewrs_core::{DirectoryIndex, WrapMode};
 
+use super::document::{EditSession, load_texture};
 use super::scan::{self, OpenEvent, Scanner};
 use crate::i18n::Key;
 
 pub(super) struct LoadedImage {
-    path: PathBuf,
-    pub size: ImageSize,
-    pub texture: egui::TextureHandle,
+    pub path: PathBuf,
+    pub session: EditSession,
     directory: Option<DirectoryIndex>,
 }
 
@@ -70,7 +70,7 @@ impl Viewer {
     }
 
     pub fn loading(&self) -> bool {
-        self.active_decode.is_some() || (self.scan_cancel.is_some() && self.current_image.is_none())
+        self.active_decode.is_some() || self.scan_cancel.is_some()
     }
 
     fn cancel_pending(&mut self) {
@@ -99,20 +99,9 @@ impl Viewer {
         }
     }
 
-    pub fn navigate(&mut self, key: InputKey) {
-        let Some(directory) = self
-            .current_image
-            .as_mut()
-            .and_then(|image| image.directory.as_mut())
-        else {
-            return;
-        };
-        let Some(displayed) = directory.current_index() else {
-            return;
-        };
-        if directory.len() < 2 {
-            return;
-        }
+    pub fn navigation_target(&mut self, key: InputKey) -> Option<usize> {
+        let directory = self.current_image.as_mut()?.directory.as_mut()?;
+        let displayed = directory.current_index()?;
         // 连按方向键从待显示位置继续，只有解码成功才提交显示游标。
         let from = self.pending_position.unwrap_or(displayed);
         directory.select_index(from);
@@ -125,12 +114,24 @@ impl Viewer {
         };
         let target = directory.current_index();
         directory.select_index(displayed);
-        let Some(target) = target.filter(|&index| index != from) else {
+        target.filter(|&index| index != from)
+    }
+
+    pub fn navigate(&mut self, key: InputKey) {
+        let Some(target) = self.navigation_target(key) else {
             return;
         };
+        let Some(directory) = self
+            .current_image
+            .as_ref()
+            .and_then(|image| image.directory.as_ref())
+        else {
+            return;
+        };
+        let displayed = directory.current_index();
         let path = directory.entries()[target].clone();
         self.cancel_pending();
-        if target == displayed {
+        if Some(target) == displayed {
             return;
         }
         self.pending_position = Some(target);
@@ -227,14 +228,7 @@ impl Viewer {
                     [image.width() as usize, image.height() as usize],
                     image.rgba8(),
                 );
-                let texture = ctx.load_texture(
-                    "image",
-                    pixels,
-                    egui::TextureOptions {
-                        magnification: egui::TextureFilter::Nearest,
-                        ..egui::TextureOptions::LINEAR
-                    },
-                );
+                let texture = load_texture(ctx, pixels);
                 if let Some(position) = self.pending_position.take()
                     && let Some(mut directory) = self
                         .current_image
@@ -246,8 +240,7 @@ impl Viewer {
                 }
                 self.current_image = Some(LoadedImage {
                     path,
-                    size: image.size(),
-                    texture,
+                    session: EditSession::new(image, texture),
                     directory: None,
                 });
                 self.error = None;

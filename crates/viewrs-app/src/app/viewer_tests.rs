@@ -30,7 +30,7 @@ fn invalid_candidates_keep_texture_title_and_cursor_until_success() {
     let mut viewer = Viewer::new(ctx.clone(), 8192).unwrap();
     viewer.open(vec![missing.clone(), empty.0.clone(), first.clone()]);
     settle(&mut viewer, &ctx);
-    let texture = viewer.current_image.as_ref().unwrap().texture.id();
+    let texture = viewer.current_image.as_ref().unwrap().session.texture.id();
     let title = viewer.title("app");
     for (paths, error) in [
         (vec![missing], Key::Missing),
@@ -42,7 +42,10 @@ fn invalid_candidates_keep_texture_title_and_cursor_until_success() {
         settle(&mut viewer, &ctx);
         assert_eq!(viewer.error, Some(error));
         assert_eq!(viewer.title("app"), title);
-        assert_eq!(viewer.current_image.as_ref().unwrap().texture.id(), texture);
+        assert_eq!(
+            viewer.current_image.as_ref().unwrap().session.texture.id(),
+            texture
+        );
     }
     viewer.navigate(InputKey::Home);
     settle(&mut viewer, &ctx);

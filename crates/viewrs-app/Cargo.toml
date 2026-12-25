@@ -16,5 +16,9 @@ viewrs-codec.workspace = true
 viewrs-edit.workspace = true
 viewrs-annotate.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+arboard.workspace = true
+rfd.workspace = true
+
 [lints]
 workspace = true

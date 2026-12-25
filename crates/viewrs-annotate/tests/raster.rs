@@ -1,6 +1,6 @@
 use viewrs_annotate::{
     AnnotateError, AnnotationDocument, AnnotationKind::*, AnnotationStyle, RasterFontRef,
-    composite_annotations,
+    composite_annotations, layout_annotation_text,
 };
 use viewrs_core::{CancelToken, ImagePoint, ImageRect, ImageSize, RgbaBuffer};
 
@@ -267,4 +267,53 @@ fn highlighter_opacity_scales_the_capped_ink_alpha() {
         let result = composite_annotations(&base, &doc, &[], &CancelToken::new()).unwrap();
         assert_eq!(pixel(&result, 16, 16), [255, 0, 0, expected]);
     }
+}
+
+#[test]
+fn layout_uses_original_font_indices_and_shared_wrap_baselines() {
+    let token = CancelToken::new();
+    let fonts = [
+        RasterFontRef {
+            bytes: vec![0; 4].into(),
+            face_index: 0,
+        },
+        font(b'A'),
+        font(b'1'),
+    ];
+    let doc = text("A1\r\nA", 10.0).unwrap();
+    let kind = &doc.annotations()[0].kind;
+    let glyphs = layout_annotation_text(kind, &fonts, &token).unwrap();
+    assert_eq!(
+        glyphs
+            .iter()
+            .map(|g| (g.character, g.font_index, g.baseline, g.em_size))
+            .collect::<Vec<_>>(),
+        [
+            ('A', 1, p(4.0, 12.0), 10.0),
+            ('1', 2, p(4.0, 22.0), 10.0),
+            ('A', 1, p(4.0, 32.0), 10.0)
+        ]
+    );
+    let digits = layout_annotation_text(
+        &Callout {
+            center: p(16.0, 16.0),
+            number: 11,
+            radius: 12.0,
+        },
+        &fonts,
+        &token,
+    )
+    .unwrap();
+    assert_eq!(digits.len(), 2);
+    assert!(digits[0].baseline.x < 16.0 && digits[1].baseline.x > 16.0);
+    assert_eq!(digits[0].baseline.y, digits[1].baseline.y);
+    assert_eq!(
+        layout_annotation_text(kind, &fonts[..2], &token),
+        Err(AnnotateError::MissingGlyph('1'))
+    );
+    token.cancel();
+    assert_eq!(
+        layout_annotation_text(kind, &fonts, &token),
+        Err(AnnotateError::Cancelled)
+    );
 }

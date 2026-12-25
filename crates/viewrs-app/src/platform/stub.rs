@@ -1,4 +1,10 @@
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
 use eframe::egui::FontData;
+use viewrs_core::RgbaBuffer;
 
 use super::Platform;
 
@@ -7,5 +13,13 @@ pub struct System;
 impl Platform for System {
     fn chinese_font(_labels: &[&str]) -> Option<FontData> {
         None
+    }
+
+    fn pick_save_path(_suggested: &Path, _extension: &str) -> Option<PathBuf> {
+        None
+    }
+
+    fn copy_rgba_to_clipboard(_pixels: &RgbaBuffer) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
 }

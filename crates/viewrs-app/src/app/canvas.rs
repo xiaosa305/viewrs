@@ -3,7 +3,7 @@ use viewrs_core::{
     FitMode, ImageSize, ScreenPoint, ScreenVec, ViewportSize, ViewportTransform, ZoomLimits,
 };
 
-use super::viewer::LoadedImage;
+use super::document::EditSession;
 use crate::i18n::Key;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,7 +46,7 @@ pub(super) enum Action {
 }
 
 pub(super) struct View {
-    transform: ViewportTransform,
+    pub transform: ViewportTransform,
     mode: Mode,
     viewport: ViewportSize,
     ppp: f64,
@@ -132,10 +132,18 @@ impl View {
         response: &egui::Response,
         image: ImageSize,
         mut action: Option<Action>,
+        pan: bool,
     ) {
         let canvas = response.rect;
         let center = canvas.size() * 0.5;
-        if response.double_clicked() {
+        if !response.enabled() {
+            self.drag = None;
+            return;
+        }
+        if !pan {
+            self.drag = None;
+        }
+        if pan && response.double_clicked() {
             action = Some(if self.mode == Mode::Fit {
                 Action::Actual
             } else {
@@ -184,6 +192,9 @@ impl View {
                         pressed,
                         ..
                     } => {
+                        if !pan {
+                            continue;
+                        }
                         if pressed {
                             self.drag = canvas.contains(pos).then_some(Drag {
                                 last: pos,
@@ -199,6 +210,13 @@ impl View {
                         self.drag = None
                     }
                     egui::Event::MouseWheel { unit, delta, .. } => {
+                        if input
+                            .pointer
+                            .hover_pos()
+                            .is_some_and(|pos| !canvas.contains(pos))
+                        {
+                            continue;
+                        }
                         let steps = f64::from(delta.y)
                             * match unit {
                                 MouseWheelUnit::Line => 1.0,
@@ -225,8 +243,10 @@ impl Canvas {
     pub fn paint(
         &mut self,
         ui: &mut egui::Ui,
-        image: Option<&LoadedImage>,
+        image: Option<&EditSession>,
         action: Option<Action>,
+        pan: bool,
+        compare: bool,
     ) -> Rect {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
@@ -252,8 +272,23 @@ impl Canvas {
             return canvas;
         };
         view.resize(image.size, viewport, ppp);
-        view.interact(&response, image.size, action);
-        if let Some(bounds) = view.transform.image_bounds_in_screen(image.size) {
+        let (size, texture, transform) = if compare {
+            view.drag = None;
+            let size = image.source.size();
+            let transform = if image.size == size {
+                view.transform
+            } else {
+                let Some(original) = View::fit(size, viewport, ppp) else {
+                    return canvas;
+                };
+                original.transform
+            };
+            (size, &image.original, transform)
+        } else {
+            view.interact(&response, image.size, action, pan);
+            (image.size, &image.texture, view.transform)
+        };
+        if let Some(bounds) = transform.image_bounds_in_screen(size) {
             let absolute = |p: ScreenPoint| canvas.min + egui::vec2(p.x as f32, p.y as f32);
             let rect = Rect::from_min_max(absolute(bounds.min), absolute(bounds.max));
             if self.background == Background::Checkerboard {
@@ -274,7 +309,7 @@ impl Canvas {
                 );
             }
             painter.image(
-                image.texture.id(),
+                texture.id(),
                 rect,
                 Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0)),
                 Color32::WHITE,
@@ -316,7 +351,7 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| {
                 let (response, _) =
                     ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
-                view.interact(&response, image, None);
+                view.interact(&response, image, None, true);
             });
             output.textures_delta.clear();
         }

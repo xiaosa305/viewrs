@@ -7,9 +7,7 @@ mod platform;
 use app::Viewrs;
 use eframe::egui;
 use platform::{Platform, System};
-use viewrs_annotate as _;
 use viewrs_core::{AppConfig, Language};
-use viewrs_edit as _;
 
 fn main() -> eframe::Result {
     let font = System::chinese_font(&i18n::chinese_labels());
@@ -36,9 +34,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let has_chinese = font.is_some();
-            if let Some(font) = font {
-                cc.egui_ctx.set_fonts(platform::definitions(font));
-            }
+            platform::install_fonts(&cc.egui_ctx, font);
             cc.egui_ctx
                 .options_mut(|options| options.zoom_with_keyboard = false);
             let max_dimension = cc
