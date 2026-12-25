@@ -196,17 +196,10 @@ impl EditSession {
         Ok(())
     }
 
-    pub fn poll(&mut self, ctx: &egui::Context) -> Option<Result<(), Key>> {
+    pub fn poll(&mut self, ctx: &egui::Context) -> Option<Result<JobOutput, Key>> {
         let result = self.worker.poll(ctx, &mut self.working)?;
         self.preview = None;
-        Some(result.map(|output| {
-            if let JobOutput::Pixels(pixels) = output
-                && let Some(work) = &self.working
-            {
-                self.size = work.state.pixels.size();
-                self.texture = load_texture(ctx, pixels);
-            }
-        }))
+        Some(result)
     }
 }
 

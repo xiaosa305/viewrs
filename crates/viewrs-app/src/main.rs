@@ -6,8 +6,7 @@ mod platform;
 
 use app::Viewrs;
 use eframe::egui;
-pub use platform::Platform;
-use platform::System;
+use platform::{Platform, System};
 use viewrs_core::{AppConfig, Language};
 
 fn main() -> eframe::Result {

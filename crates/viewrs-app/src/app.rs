@@ -2,7 +2,9 @@ mod annotation;
 mod annotation_host;
 mod canvas;
 mod document;
+mod export;
 mod guard;
+mod output;
 mod pixel;
 mod preview;
 mod scan;
@@ -40,7 +42,9 @@ pub struct Viewrs {
     last_title: String,
     pending: Option<PendingAction>,
     close_after_text: bool,
-    save_requested: bool,
+    export: Option<export::ExportDialog>,
+    comparing: bool,
+    notice: Option<(Key, f64)>,
 }
 
 impl Viewrs {
@@ -58,7 +62,9 @@ impl Viewrs {
             paths,
             pending: None,
             close_after_text: false,
-            save_requested: false,
+            export: None,
+            comparing: false,
+            notice: None,
             first_frame: None,
             viewer: Viewer::new(ctx, max_dimension)?,
             canvas: Canvas::default(),
@@ -96,6 +102,7 @@ impl Viewrs {
 
     fn editable(&self) -> bool {
         self.pending.is_none()
+            && self.export.is_none()
             && !self.pixel.modal()
             && !self.viewer.loading()
             && !self.busy()
@@ -138,23 +145,6 @@ impl Viewrs {
         }
     }
 
-    fn poll_job(&mut self, ctx: &egui::Context) {
-        if let Some(image) = &mut self.viewer.current_image {
-            let size = image.session.size;
-            if let Some(result) = image.session.poll(ctx) {
-                self.viewer.error = result.err();
-                if let Some(doc) = image.session.annotations() {
-                    self.annotation.applied(doc);
-                }
-                if image.session.size != size {
-                    self.pixel = PixelTools::default();
-                    self.canvas.view = None;
-                }
-                self.resume_pending(ctx);
-            }
-        }
-    }
-
     fn sync_title(&mut self, ctx: &egui::Context) {
         let mut title = self.viewer.title(text(self.config.language, Key::Title));
         if self.dirty() {
@@ -192,6 +182,8 @@ impl Viewrs {
         use InputKey::*;
         if !modifiers.alt && !repeat && (modifiers.ctrl || modifiers.command) {
             match key {
+                S if !modifiers.shift => self.open_export(ctx),
+                C if !modifiers.shift => self.copy_image(ctx),
                 Z => self.history(ctx, modifiers.shift),
                 Y if !modifiers.shift => self.history(ctx, true),
                 _ => {}
@@ -257,9 +249,10 @@ impl Viewrs {
             ui.spacing_mut().interact_size.y = 24.0;
             ui.spacing_mut().button_padding.x = 5.0;
             ui.spacing_mut().item_spacing.x = 4.0;
-            Self::tool_row(ui, "viewer", |ui| {
-                let loaded = self.viewer.current_image.is_some();
-                if loaded {
+            let loaded = self.viewer.current_image.is_some();
+            if loaded {
+                Self::tool_row(ui, "document", |ui| {
+                    self.output_buttons(ui);
                     ui.add_enabled_ui(self.editable(), |ui| {
                         for (mode, key) in [(false, Key::EditTools), (true, Key::AnnotationTools)] {
                             if ui
@@ -297,8 +290,9 @@ impl Viewrs {
                     {
                         session.worker.cancel();
                     }
-                    ui.separator();
-                }
+                });
+            }
+            Self::tool_row(ui, "viewer", |ui| {
                 for (key, request) in [
                     (Key::ZoomOut, Action::Zoom(1.0 / 1.2)),
                     (Key::ZoomIn, Action::Zoom(1.2)),
@@ -386,12 +380,16 @@ impl Viewrs {
         } else {
             Color32::WHITE
         };
-        let message = if self.busy() {
+        let message = if self.comparing {
+            Some(Key::Comparing)
+        } else if self.busy() {
             Some(Key::Busy)
         } else if self.viewer.loading() {
             Some(Key::Loading)
         } else {
-            self.viewer.error
+            self.viewer
+                .error
+                .or_else(|| self.notice.map(|(key, _)| key))
         };
         if self.viewer.current_image.is_none() {
             let center = canvas.center();
@@ -440,7 +438,14 @@ impl Viewrs {
         let frame = ctx.cumulative_frame_nr();
         let first = *self.first_frame.get_or_insert(frame) == frame;
         let was_editing = self.annotation.editing();
+        let was_exporting = self.export.is_some();
         if ctx.current_pass_index() == 0 {
+            if self
+                .notice
+                .is_some_and(|(_, expires)| ctx.input(|input| input.time >= expires))
+            {
+                self.notice = None;
+            }
             self.poll_job(&ctx);
             if was_editing && (self.close_after_text || !self.paths.is_empty() || ctx.input(|input| {
                 !input.raw.dropped_files.is_empty() || input.events.iter().any(|event|matches!(
@@ -457,6 +462,8 @@ impl Viewrs {
             }
             ctx.input(|input| {
                 if self.pending.is_none()
+                    && !was_exporting
+                    && self.export.is_none()
                     && !self.pixel.modal()
                     && !input.raw.dropped_files.is_empty()
                 {
@@ -475,12 +482,19 @@ impl Viewrs {
         }
         let mut action = None;
         let popup = egui::Popup::is_any_open(&ctx);
-        if ctx.current_pass_index() == 0
-            && !ctx.egui_wants_keyboard_input()
+        let shortcuts = !ctx.egui_wants_keyboard_input()
             && !was_editing
+            && !was_exporting
             && !self.pixel.modal()
             && !popup
-        {
+            && self.export.is_none()
+            && self.pending.is_none();
+        self.comparing = shortcuts
+            && self.editable()
+            && ctx.input(|input| {
+                input.focused && input.modifiers.is_none() && input.key_down(InputKey::Backslash)
+            });
+        if ctx.current_pass_index() == 0 && shortcuts && !self.comparing {
             let keys = ctx.input(|input| {
                 input
                     .events
@@ -493,12 +507,13 @@ impl Viewrs {
                             modifiers,
                             ..
                         } => Some((*key, *repeat, *modifiers)),
+                        egui::Event::Copy => Some((InputKey::C, false, egui::Modifiers::COMMAND)),
                         _ => None,
                     })
                     .collect::<Vec<_>>()
             });
             for (key, repeat, modifiers) in keys {
-                if self.pending.is_some() {
+                if self.pending.is_some() || self.export.is_some() {
                     break;
                 }
                 self.key(&ctx, key, repeat, modifiers, &mut action);
@@ -509,7 +524,7 @@ impl Viewrs {
             self.pixel = PixelTools::default();
             self.canvas.view = None;
         }
-        if self.pending.is_some() || self.pixel.modal() {
+        if self.pending.is_some() || was_exporting || self.export.is_some() || self.pixel.modal() {
             ui.disable();
         }
         if !self.fullscreen {
@@ -519,7 +534,11 @@ impl Viewrs {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                if popup || egui::Popup::is_any_open(&ctx) || self.pixel.modal() {
+                if popup
+                    || egui::Popup::is_any_open(&ctx)
+                    || self.pixel.modal()
+                    || self.export.is_some()
+                {
                     ui.disable();
                 }
                 let percent = self.canvas.percent();
@@ -531,10 +550,16 @@ impl Viewrs {
                         .map(|image| &image.session),
                     action,
                     !self.pixel.active() && !self.annotating,
+                    self.comparing,
                 );
                 self.canvas_rect = canvas;
-                self.annotation_canvas(ui, canvas);
-                if self.pixel.active()
+                if self.comparing {
+                    self.annotation.cancel_drag();
+                } else {
+                    self.annotation_canvas(ui, canvas);
+                }
+                if !self.comparing
+                    && self.pixel.active()
                     && self.editable()
                     && ui.is_enabled()
                     && let Some(view) = &self.canvas.view
@@ -576,7 +601,11 @@ impl Viewrs {
         {
             self.edit(&ctx, request);
         }
-        self.unsaved_dialog(&ctx);
+        if self.export.is_some() {
+            self.export_dialog(&ctx);
+        } else {
+            self.unsaved_dialog(&ctx);
+        }
         if first {
             ctx.request_repaint();
         }
@@ -593,6 +622,12 @@ impl eframe::App for Viewrs {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if ctx.input(|input| input.viewport().minimized == Some(true)) {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            }
+            if self.pixel.modal() {
+                self.pixel = PixelTools::default();
+            }
+            if self.export.take().is_some() {
+                self.pending = None;
             }
             if self.annotation.editing() {
                 // logic 阶段没有本帧文本事件，等待 UI 消费后再判断是否需要保存。

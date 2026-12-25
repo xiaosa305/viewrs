@@ -246,6 +246,7 @@ impl Canvas {
         image: Option<&EditSession>,
         action: Option<Action>,
         pan: bool,
+        compare: bool,
     ) -> Rect {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
@@ -271,8 +272,23 @@ impl Canvas {
             return canvas;
         };
         view.resize(image.size, viewport, ppp);
-        view.interact(&response, image.size, action, pan);
-        if let Some(bounds) = view.transform.image_bounds_in_screen(image.size) {
+        let (size, texture, transform) = if compare {
+            view.drag = None;
+            let size = image.source.size();
+            let transform = if image.size == size {
+                view.transform
+            } else {
+                let Some(original) = View::fit(size, viewport, ppp) else {
+                    return canvas;
+                };
+                original.transform
+            };
+            (size, &image.original, transform)
+        } else {
+            view.interact(&response, image.size, action, pan);
+            (image.size, &image.texture, view.transform)
+        };
+        if let Some(bounds) = transform.image_bounds_in_screen(size) {
             let absolute = |p: ScreenPoint| canvas.min + egui::vec2(p.x as f32, p.y as f32);
             let rect = Rect::from_min_max(absolute(bounds.min), absolute(bounds.max));
             if self.background == Background::Checkerboard {
@@ -293,7 +309,7 @@ impl Canvas {
                 );
             }
             painter.image(
-                image.texture.id(),
+                texture.id(),
                 rect,
                 Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0)),
                 Color32::WHITE,

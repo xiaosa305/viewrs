@@ -11,7 +11,7 @@ use super::scan::{self, OpenEvent, Scanner};
 use crate::i18n::Key;
 
 pub(super) struct LoadedImage {
-    path: PathBuf,
+    pub path: PathBuf,
     pub session: EditSession,
     directory: Option<DirectoryIndex>,
 }

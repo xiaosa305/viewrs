@@ -1,0 +1,263 @@
+mod target;
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+
+use eframe::egui;
+use viewrs_codec::{
+    AlphaFlattenColor, ExifPolicy, ExifWriteStatus, ExportFormat, ExportOptions, ImageFormat,
+};
+use viewrs_core::Language;
+
+use crate::i18n::{Key, text};
+pub(super) use target::{ExportRequest, check_target};
+
+pub(super) fn exif_message(status: ExifWriteStatus) -> Key {
+    match status {
+        ExifWriteStatus::Stripped => Key::ExifStripped,
+        ExifWriteStatus::PreservedNormalized => Key::ExifPreserved,
+        ExifWriteStatus::SkippedUnsupportedFormat => Key::ExifUnsupported,
+        ExifWriteStatus::FallbackStrippedMalformed => Key::ExifMalformed,
+        ExifWriteStatus::FallbackStrippedTooLarge => Key::ExifTooLarge,
+        ExifWriteStatus::NoSourceExif => Key::ExifAbsent,
+    }
+}
+
+const FORMATS: [(ImageFormat, &str, Key); 7] = [
+    (ImageFormat::Png, "png", Key::Png),
+    (ImageFormat::Jpeg, "jpg", Key::Jpeg),
+    (ImageFormat::WebP, "webp", Key::WebPLossless),
+    (ImageFormat::Bmp, "bmp", Key::Bmp),
+    (ImageFormat::Tiff, "tiff", Key::Tiff),
+    (ImageFormat::Qoi, "qoi", Key::Qoi),
+    (ImageFormat::Tga, "tga", Key::Tga),
+];
+
+fn matches_format(path: &Path, format: ImageFormat) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .and_then(ImageFormat::from_extension)
+        == Some(format)
+}
+
+pub(super) enum ExportAction {
+    Cancel,
+    Pick {
+        suggested: PathBuf,
+        extension: &'static str,
+    },
+    Write(ExportRequest),
+}
+
+pub(super) struct ExportDialog {
+    source: PathBuf,
+    path: PathBuf,
+    format: usize,
+    quality: u8,
+    black: bool,
+    preserve: bool,
+    confirmation: Option<ExportRequest>,
+    focus_cancel: bool,
+}
+
+impl ExportDialog {
+    pub fn new(source: &Path, format: ImageFormat) -> Self {
+        let format = FORMATS
+            .iter()
+            .position(|&(candidate, _, _)| candidate == format)
+            .unwrap_or(0);
+        let mut name = source.file_stem().unwrap_or_default().to_owned();
+        name.push("-edited.");
+        name.push(FORMATS[format].1);
+        Self {
+            source: source.to_owned(),
+            path: source.with_file_name(name),
+            format,
+            quality: 90,
+            black: false,
+            preserve: false,
+            confirmation: None,
+            focus_cancel: false,
+        }
+    }
+
+    fn options(&self) -> ExportOptions {
+        let format = match FORMATS[self.format].0 {
+            ImageFormat::Jpeg => ExportFormat::Jpeg {
+                quality: self.quality,
+            },
+            ImageFormat::WebP => ExportFormat::WebPLossless,
+            ImageFormat::Bmp => ExportFormat::Bmp,
+            ImageFormat::Tiff => ExportFormat::Tiff,
+            ImageFormat::Qoi => ExportFormat::Qoi,
+            ImageFormat::Tga => ExportFormat::Tga,
+            _ => ExportFormat::Png,
+        };
+        let flatten = self.black && matches!(format, ExportFormat::Jpeg { .. } | ExportFormat::Bmp);
+        ExportOptions {
+            format,
+            exif_policy: if self.preserve {
+                ExifPolicy::PreserveNormalized
+            } else {
+                ExifPolicy::Strip
+            },
+            alpha_flatten: AlphaFlattenColor(if flatten { [0; 3] } else { [255; 3] }),
+            raw_exif: None,
+        }
+    }
+
+    fn select_format(&mut self, index: usize) {
+        self.format = index;
+        self.path.set_extension(FORMATS[index].1);
+    }
+
+    pub fn picked(&mut self, path: Option<PathBuf>) {
+        if let Some(mut path) = path {
+            if path.extension().is_none() {
+                path.set_extension(FORMATS[self.format].1);
+            }
+            self.path = path;
+        }
+    }
+
+    pub fn confirm(&mut self, request: ExportRequest) {
+        self.confirmation = Some(request);
+        self.focus_cancel = true;
+    }
+
+    fn overwrite(&mut self, ctx: &egui::Context, lang: Language) -> Option<ExportAction> {
+        let request = self.confirmation.as_ref()?;
+        let label = |key| text(lang, key);
+        let first = std::mem::take(&mut self.focus_cancel);
+        let mut accept = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(egui::Id::unique("export-overwrite")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 40.0).clamp(160.0, 420.0));
+            ui.heading(label(if request.original {
+                Key::ReplaceOriginal
+            } else {
+                Key::ReplaceExisting
+            }));
+            egui::ScrollArea::vertical()
+                .max_height(54.0)
+                .show(ui, |ui| {
+                    ui.label(request.path.display().to_string());
+                });
+            ui.horizontal(|ui| {
+                let button = ui.button(label(Key::Cancel));
+                if first {
+                    button.request_focus();
+                }
+                cancel = button.clicked();
+                accept = ui.button(label(Key::Replace)).clicked();
+            });
+        });
+        if cancel || modal.should_close() {
+            self.confirmation = None;
+        } else if !first && accept && ctx.current_pass_index() == 0 {
+            let mut request = self.confirmation.take()?;
+            request.approve();
+            return Some(ExportAction::Write(request));
+        }
+        None
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, lang: Language) -> Option<ExportAction> {
+        if self.confirmation.is_some() {
+            return self.overwrite(ctx, lang);
+        }
+        let label = |key| text(lang, key);
+        let mut action = None;
+        let modal = egui::Modal::new(egui::Id::unique("export-settings")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 40.0).clamp(160.0, 500.0));
+            ui.heading(label(Key::SaveAs));
+            egui::ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 104.0).max(72.0))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(label(Key::ExportFormat));
+                        for (i, &(_, _, key)) in FORMATS.iter().enumerate() {
+                            if ui.selectable_label(self.format == i, label(key)).clicked()
+                                && i != self.format
+                            {
+                                self.select_format(i);
+                            }
+                        }
+                    });
+                    let (format, extension, _) = FORMATS[self.format];
+                    if format == ImageFormat::Jpeg {
+                        ui.add(
+                            egui::Slider::new(&mut self.quality, 1..=100).text(label(Key::Quality)),
+                        );
+                    }
+                    if matches!(format, ImageFormat::Bmp | ImageFormat::Jpeg) {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(label(Key::Flatten));
+                            ui.selectable_value(&mut self.black, false, label(Key::White));
+                            ui.selectable_value(&mut self.black, true, label(Key::Black));
+                        });
+                    }
+                    ui.checkbox(&mut self.preserve, label(Key::PreserveExif));
+                    let name = ui.label(label(Key::Destination));
+                    let mut path = self.path.to_string_lossy().into_owned();
+                    if ui
+                        .add(egui::TextEdit::singleline(&mut path).desired_width(f32::INFINITY))
+                        .labelled_by(name.id)
+                        .on_hover_text(path.as_str())
+                        .changed()
+                    {
+                        self.path = path.into();
+                    }
+                    if !matches_format(&self.path, format) {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            label(Key::ExtensionMismatch),
+                        );
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(label(Key::PickPath)).clicked() {
+                            action = Some(ExportAction::Pick {
+                                suggested: self.path.clone(),
+                                extension,
+                            });
+                        }
+                        if ui
+                            .add_enabled(
+                                matches_format(&self.source, format),
+                                egui::Button::new(label(Key::OverwriteSource)),
+                            )
+                            .clicked()
+                        {
+                            action = Some(ExportAction::Write(ExportRequest::new(
+                                self.source.clone(),
+                                self.options(),
+                            )));
+                        }
+                    });
+                });
+            ui.horizontal(|ui| {
+                let valid = matches_format(&self.path, FORMATS[self.format].0);
+                if ui
+                    .add_enabled(valid, egui::Button::new(label(Key::Export)))
+                    .clicked()
+                {
+                    action = Some(ExportAction::Write(ExportRequest::new(
+                        self.path.clone(),
+                        self.options(),
+                    )));
+                }
+                if ui.button(label(Key::Cancel)).clicked() {
+                    action = Some(ExportAction::Cancel);
+                }
+            });
+        });
+        if modal.should_close() {
+            Some(ExportAction::Cancel)
+        } else if ctx.current_pass_index() == 0 {
+            action
+        } else {
+            None
+        }
+    }
+}

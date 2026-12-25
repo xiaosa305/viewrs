@@ -26,7 +26,7 @@ impl Viewrs {
     }
 
     pub(super) fn resume_pending(&mut self, ctx: &egui::Context) {
-        if self.busy() || self.dirty() {
+        if self.busy() || self.dirty() || self.export.is_some() {
             return;
         }
         match self.pending.take() {
@@ -55,9 +55,12 @@ impl Viewrs {
         let label = |key| text(language, key);
         let response = egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
             ui.heading(label(Key::Unsaved));
+            if let Some(error) = self.viewer.error {
+                ui.label(label(error));
+            }
             ui.horizontal_wrapped(|ui| {
                 if ui.button(label(Key::Save)).clicked() {
-                    self.save_requested = true;
+                    self.open_export(ctx);
                 }
                 if ui.button(label(Key::Discard)).clicked() {
                     self.discard_pending(ctx);
@@ -71,7 +74,6 @@ impl Viewrs {
             self.pending = None;
         }
         if self.pending.is_none() {
-            self.save_requested = false;
             ctx.request_repaint();
         }
     }

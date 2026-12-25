@@ -700,6 +700,7 @@ fn tool_position(ctx: &egui::Context, app: &mut Viewrs, key: Key) -> egui::Pos2 
     output
         .shapes
         .iter()
+        .rev()
         .find_map(|shape| match &shape.shape {
             egui::Shape::Text(t) if t.galley.text() == label => {
                 Some(t.visual_bounding_rect().center())
@@ -882,13 +883,14 @@ fn annotation_text_focus_blocks_viewer_and_commits_before_switch_or_close() {
             press(InputKey::T, egui::Modifiers::NONE),
             press(InputKey::ArrowRight, egui::Modifiers::NONE),
             press(InputKey::Plus, egui::Modifiers::NONE),
+            egui::Event::Copy,
             press(InputKey::C, egui::Modifiers::CTRL),
             press(InputKey::S, egui::Modifiers::CTRL),
         ],
     );
     assert_eq!(app.canvas.percent(), zoom);
     assert_eq!(app.canvas.background, Background::Checkerboard);
-    assert!(!app.on_top && !app.busy() && app.pending.is_none());
+    assert!(!app.on_top && !app.busy() && app.pending.is_none() && app.export.is_none());
     assert!(app.annotation.editing());
     let edit_id = ctx.memory(|m| m.focused()).unwrap();
     assert!(egui::TextEdit::load_state(&ctx, edit_id).is_some());
@@ -1081,4 +1083,312 @@ fn inline_text_is_committed_before_focus_loss_and_dropped_file_guard() {
     for (item, expected) in items.iter().zip(["Bt+01", "Bt+01Y"]) {
         assert!(matches!(&item.kind, AnnotationKind::TextBox{text,..} if text==expected));
     }
+}
+
+#[test]
+fn document_and_viewer_controls_fit_default_window_in_both_languages() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    for language in [Language::ZhCn, Language::EnUs] {
+        app.config.language = language;
+        frame(&ctx, &mut app, None, false);
+        let output = canvas_input(&ctx, &mut app, vec![]);
+        for key in [
+            Key::Export,
+            Key::Copy,
+            Key::Compare,
+            Key::Undo,
+            Key::Redo,
+            Key::Fit,
+            Key::Fullscreen,
+            Key::OnTop,
+            Key::SwitchLanguage,
+        ] {
+            let label = text(language, key);
+            assert!(output.shapes.iter().any(|shape|{
+                matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==label && t.visual_bounding_rect().right()<880.0)
+            }),"{label}");
+        }
+    }
+}
+
+#[test]
+fn held_comparison_uses_original_texture_without_annotations_and_restores_view() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    click_tool(&ctx, &mut app, Key::Callout);
+    let center = app.canvas_rect.center();
+    draw_gesture(&ctx, &mut app, center, center);
+    frame(&ctx, &mut app, Some(InputKey::Plus), false);
+    let before = app.canvas.view.as_ref().unwrap().transform;
+    let original = app.session().unwrap().original.id();
+    let edited = app.session().unwrap().texture.id();
+    assert_ne!(original, edited);
+    let render = |app: &mut Viewrs, events, compare: bool| {
+        let out = canvas_input(&ctx, app, events);
+        assert_eq!(app.comparing, compare);
+        for (id, visible) in [(original, compare), (edited, !compare)] {
+            assert_eq!(
+                out.shapes
+                    .iter()
+                    .any(|s| matches!(&s.shape,egui::Shape::Mesh(mesh) if mesh.texture_id==id)),
+                visible
+            );
+        }
+        assert_eq!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="1" && app.canvas_rect.contains(t.pos))),!compare);
+    };
+    let key = InputKey::Backslash;
+    render(&mut app, vec![press(key, egui::Modifiers::NONE)], true);
+    render(&mut app, vec![], true);
+    render(
+        &mut app,
+        vec![egui::Event::Key {
+            key,
+            pressed: false,
+            physical_key: None,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        false,
+    );
+    let pos = tool_position(&ctx, &mut app, Key::Compare);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    render(
+        &mut app,
+        vec![egui::Event::PointerMoved(pos), button(true)],
+        true,
+    );
+    render(&mut app, vec![button(false)], false);
+    assert_eq!(app.canvas.view.as_ref().unwrap().transform, before);
+}
+
+#[test]
+fn edit_annotate_copy_and_save_as_round_trip_preserves_the_open_source_and_history() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    let source = album.0.join("1.pbm");
+    let input = fs::read(&source).unwrap();
+    let original = app.session().unwrap().original.id();
+    click_tool(&ctx, &mut app, Key::Callout);
+    let center = app.canvas_rect.center();
+    draw_gesture(&ctx, &mut app, center, center);
+    for event in [egui::Event::Copy, press(InputKey::C, egui::Modifiers::CTRL)] {
+        canvas_input(&ctx, &mut app, vec![event]);
+        settle_job(&ctx, &mut app);
+        assert_eq!(app.notice.map(|n| n.0), Some(Key::Copied));
+        assert!(app.dirty());
+        app.notice = None;
+    }
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![press(InputKey::S, egui::Modifiers::CTRL)],
+    );
+    assert!(app.export.is_some());
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::Copy,
+            press(InputKey::Backslash, egui::Modifiers::NONE),
+            press(InputKey::B, egui::Modifiers::NONE),
+            press(InputKey::ArrowRight, egui::Modifiers::NONE),
+        ],
+    );
+    assert!(!app.comparing && !app.busy() && app.pending.is_none());
+    assert_eq!(app.canvas.background, Background::Checkerboard);
+    click_tool(&ctx, &mut app, Key::Export);
+    settle_job(&ctx, &mut app);
+    assert_eq!(app.notice.map(|n| n.0), Some(Key::ExifStripped));
+    assert!(!app.dirty() && app.export.is_none());
+    assert_eq!(fs::read(&source).unwrap(), input);
+    assert_eq!(app.viewer.current_image.as_ref().unwrap().path, source);
+    assert_eq!(app.session().unwrap().original.id(), original);
+    let path = album.0.join("1-edited.png");
+    let decoded =
+        viewrs_codec::decode_path(&path, &Default::default(), &CancelToken::new()).unwrap();
+    let work = app.session().unwrap().working.as_ref().unwrap();
+    assert_eq!(decoded.size(), work.state.pixels.size());
+    assert_ne!(decoded.as_rgba_buffer(), &work.state.pixels);
+    let expected = viewrs_annotate::composite_annotations(
+        &work.state.pixels,
+        &work.state.annotations,
+        &crate::platform::annotation_fonts(&ctx).raster,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(decoded.as_rgba_buffer(), &expected);
+    assert_eq!(fs::read_dir(&album.0).unwrap().count(), 3);
+    app.history(&ctx, false);
+    settle_job(&ctx, &mut app);
+    assert!(app.dirty());
+    app.history(&ctx, true);
+    settle_job(&ctx, &mut app);
+    assert!(!app.dirty());
+}
+
+#[test]
+fn unsaved_navigation_retries_after_cancel_and_failure_only_continues_on_success() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    app.switch_language();
+    frame(&ctx, &mut app, Some(InputKey::ArrowRight), false);
+    for attempt in 0..3 {
+        frame(&ctx, &mut app, None, false);
+        assert!(matches!(app.pending, Some(PendingAction::Navigate(_))));
+        assert!(app.dirty() && !app.viewer.loading());
+        click_tool(&ctx, &mut app, Key::Save);
+        frame(&ctx, &mut app, None, false);
+        assert!(app.export.is_some());
+        if attempt == 0 {
+            click_tool(&ctx, &mut app, Key::Cancel);
+        } else {
+            if attempt == 1 {
+                app.export
+                    .as_mut()
+                    .unwrap()
+                    .picked(Some(album.0.join("missing/failed.png")));
+            }
+            click_tool(&ctx, &mut app, Key::Export);
+            settle_job(&ctx, &mut app);
+            if attempt == 1 {
+                assert_eq!(app.viewer.error, Some(Key::InvalidPath));
+            }
+        }
+        assert!(app.export.is_none());
+    }
+    assert!(app.pending.is_none() && album.0.join("1-edited.png").is_file());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.viewer.loading() {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    assert_eq!(
+        app.viewer.current_image.as_ref().unwrap().path,
+        album.0.join("2.pbm")
+    );
+    assert!(!app.dirty());
+}
+
+#[test]
+fn confirmed_overwrite_keeps_opening_reference_and_reversible_working_document() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let source = album.0.join("source.png");
+    let pixels = RgbaBuffer::new(
+        ImageSize {
+            width: 2,
+            height: 1,
+        },
+        vec![255, 0, 0, 255, 0, 0, 255, 255],
+    )
+    .unwrap();
+    viewrs_codec::export_to_path(&pixels, &source, &Default::default(), &CancelToken::new())
+        .unwrap();
+    let initial = fs::read(&source).unwrap();
+    let mut app = Viewrs::new(
+        AppConfig {
+            language: Language::EnUs,
+        },
+        false,
+        vec![source.clone()],
+        ctx.clone(),
+        8192,
+    )
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !app.editable() {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    let original = app.session().unwrap().original.id();
+    app.edit(&ctx, EditRequest::Flip(viewrs_edit::FlipAxis::Horizontal));
+    settle_job(&ctx, &mut app);
+    click_tool(&ctx, &mut app, Key::Export);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::OverwriteSource);
+    settle_job(&ctx, &mut app);
+    assert!(app.export.is_some() && app.dirty());
+    assert_eq!(fs::read(&source).unwrap(), initial);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Replace);
+    settle_job(&ctx, &mut app);
+    assert!(!app.dirty() && app.export.is_none());
+    let session = app.session().unwrap();
+    assert_eq!(session.source.as_rgba_buffer(), &pixels);
+    assert_eq!(session.original.id(), original);
+    assert!(session.can_undo());
+    let saved =
+        viewrs_codec::decode_path(&source, &Default::default(), &CancelToken::new()).unwrap();
+    assert_ne!(saved.as_rgba_buffer(), &pixels);
+    assert_eq!(
+        saved.as_rgba_buffer(),
+        &session.working.as_ref().unwrap().state.pixels
+    );
+    app.history(&ctx, false);
+    settle_job(&ctx, &mut app);
+    assert!(app.dirty());
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .state
+            .pixels,
+        pixels
+    );
+}
+
+#[test]
+fn close_during_resize_can_save_the_dirty_image_before_exiting() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    app.switch_language();
+    click_tool(&ctx, &mut app, Key::Resize);
+    assert!(app.pixel.modal() && app.dirty());
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let mut mock = eframe::Frame::_new_kittest();
+    let mut output = ctx.run_ui(input, |ui| {
+        eframe::App::logic(&mut app, ui.ctx(), &mut mock);
+        app.show(ui);
+    });
+    output.textures_delta.clear();
+    assert!(
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&ViewportCommand::CancelClose)
+    );
+    assert!(!app.pixel.modal() && matches!(app.pending, Some(PendingAction::Close)));
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Save);
+    frame(&ctx, &mut app, None, false);
+    assert!(app.export.is_some() && app.dirty());
+    click_tool(&ctx, &mut app, Key::Export);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let commands = frame(&ctx, &mut app, None, false);
+        if commands.contains(&ViewportCommand::Close) {
+            break;
+        }
+        assert!(app.busy() && Instant::now() < deadline);
+    }
+    assert!(!app.dirty() && app.pending.is_none());
+    assert!(album.0.join("1-edited.png").is_file());
 }
