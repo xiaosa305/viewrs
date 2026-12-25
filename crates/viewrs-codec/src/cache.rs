@@ -34,6 +34,7 @@ struct Entry {
     path: PathBuf,
     stamp: FileStamp,
     image: Arc<DecodedImage>,
+    bytes: usize,
     prev: Option<usize>,
     next: Option<usize>,
 }
@@ -84,7 +85,12 @@ impl ImageCache {
         let Some(stamp) = stamp else {
             return false;
         };
-        let bytes = image.byte_size();
+        let Some(bytes) = image
+            .byte_size()
+            .checked_add(image.raw_exif().map_or(0, <[u8]>::len))
+        else {
+            return false;
+        };
         if self.max_bytes == 0 || bytes > self.max_bytes {
             return false;
         }
@@ -96,6 +102,7 @@ impl ImageCache {
             path,
             stamp,
             image,
+            bytes,
             prev: None,
             next: None,
         });
@@ -171,7 +178,7 @@ impl ImageCache {
         self.detach(index);
         let entry = self.entries.swap_remove(index);
         self.indices.remove(&entry.path);
-        self.current_bytes -= entry.image.byte_size();
+        self.current_bytes -= entry.bytes;
         // 末项移到空位后，修正路径索引、相邻节点及端点。
         if let Some(moved) = self.entries.get(index) {
             self.indices.insert(moved.path.clone(), index);

@@ -9,7 +9,7 @@ use std::{
 
 use crate::{
     CacheStats, CancelToken, DecodeError, DecodeLimits, DecodeRequestId, DecodedImage, FileStamp,
-    ImageCache, decode_path,
+    ImageCache, cancel::check_cancelled, decode_path,
 };
 
 pub struct DecodePoolConfig {
@@ -341,7 +341,7 @@ impl Shared {
             // 将最后一次取消检查、缓存提交和结果投递与切图、关闭串行化。
             let mut state = lock(&self.state);
             state.running.remove(&request_id);
-            let event = match cancel.check().and(result) {
+            let event = match check_cancelled(&cancel).and(result) {
                 Err(DecodeError::Cancelled) => DecodeEvent::Cancelled { request_id, path },
                 Err(error) => DecodeEvent::Failed {
                     request_id,
@@ -372,9 +372,9 @@ impl Shared {
     }
 
     fn decode(&self, job: &Job) -> Result<Outcome, DecodeError> {
-        job.cancel.check()?;
+        check_cancelled(&job.cancel)?;
         let stamp = file_stamp(&job.path);
-        job.cancel.check()?;
+        check_cancelled(&job.cancel)?;
         if let Some(image) = lock(&self.state).cache.get(&job.path, stamp) {
             return Ok(Outcome {
                 image,
@@ -390,7 +390,7 @@ impl Shared {
                 hook();
             }
         }
-        job.cancel.check()?;
+        check_cancelled(&job.cancel)?;
         let stamp = stamp.filter(|before| Some(*before) == file_stamp(&job.path));
         Ok(Outcome {
             image,

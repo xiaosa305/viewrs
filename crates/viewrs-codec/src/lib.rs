@@ -1,18 +1,26 @@
-//! 图片解码与缓存。
+//! 图片编解码与缓存。
 
 mod cache;
 mod cancel;
 mod decode;
+mod encode;
 mod pool;
+mod save;
 mod types;
 
 pub use cache::{CacheStats, FileStamp, ImageCache};
-pub use cancel::CancelToken;
 pub use decode::{decode_bytes, decode_path};
+pub use encode::{
+    AlphaFlattenColor, EncodeError, EncodedExport, ExifPolicy, ExifWriteStatus, ExportFormat,
+    ExportOptions, ExportOutcome, encode_to_bytes,
+};
 pub use pool::{DecodeEvent, DecodePool, DecodePoolConfig};
+pub use save::export_to_path;
 pub use types::{
     DecodeError, DecodeLimits, DecodeRequestId, DecodedImage, ExifOrientation, ImageFormat,
 };
+
+pub use viewrs_core::CancelToken;
 
 #[cfg(test)]
 mod tests;
