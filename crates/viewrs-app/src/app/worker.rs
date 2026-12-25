@@ -77,23 +77,26 @@ impl EditRequest {
 }
 
 pub(super) enum Job {
+    Prepare,
     Undo,
     Redo,
     Edit(EditRequest),
 }
 
+pub(super) enum JobOutput {
+    Prepared,
+    Pixels(egui::ColorImage),
+}
+
 impl Job {
-    fn run(
-        self,
-        work: &mut WorkingDocument,
-        cancel: &CancelToken,
-    ) -> Result<egui::ColorImage, Key> {
+    fn run(self, work: &mut WorkingDocument, cancel: &CancelToken) -> Result<JobOutput, Key> {
         if cancel.is_cancelled() {
             return Err(Key::Cancelled);
         }
         let WorkingDocument { state, history } = work;
         state.cancel = cancel.clone();
         match self {
+            Self::Prepare => return Ok(JobOutput::Prepared),
             Self::Undo => {
                 history.undo(state)?;
             }
@@ -110,17 +113,17 @@ impl Job {
         }
         // 历史提交后即使收到取消也必须交还与当前修订一致的显示缓冲。
         let pixels = &state.pixels;
-        Ok(egui::ColorImage::from_rgba_unmultiplied(
+        Ok(JobOutput::Pixels(egui::ColorImage::from_rgba_unmultiplied(
             [pixels.width() as usize, pixels.height() as usize],
             pixels.as_bytes(),
-        ))
+        )))
     }
 }
 
 struct Completion {
     id: u64,
     working: WorkingDocument,
-    result: Result<egui::ColorImage, Key>,
+    result: Result<JobOutput, Key>,
 }
 
 struct Running {
@@ -191,7 +194,7 @@ impl Worker {
         &mut self,
         ctx: &egui::Context,
         working: &mut Option<WorkingDocument>,
-    ) -> Option<Result<egui::ColorImage, Key>> {
+    ) -> Option<Result<JobOutput, Key>> {
         if !self.running.as_ref()?.handle.is_finished() {
             ctx.request_repaint_after(Duration::from_millis(50));
             return None;

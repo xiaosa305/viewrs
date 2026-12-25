@@ -6,7 +6,7 @@ use viewrs_codec::DecodedImage;
 use viewrs_core::{CancelToken, Command, CommandStack, ImageSize, RgbaBuffer};
 use viewrs_edit::{EditCommand, EditError};
 
-use super::worker::{Job, Worker};
+use super::worker::{Job, JobOutput, Worker};
 use crate::i18n::Key;
 
 pub(super) struct DocumentState {
@@ -17,7 +17,6 @@ pub(super) struct DocumentState {
 
 pub(super) enum DocumentCommand {
     Edit(EditCommand),
-    #[cfg_attr(not(test), allow(dead_code))]
     Annotate(AnnotateCommand),
     GeometryAndAnnotate {
         edit: EditCommand,
@@ -121,6 +120,7 @@ pub(super) struct EditSession {
     pub working: Option<WorkingDocument>,
     pub worker: Worker,
     dirty_before_job: bool,
+    preview: Option<AnnotationDocument>,
 }
 
 impl EditSession {
@@ -133,11 +133,13 @@ impl EditSession {
             working: None,
             worker: Worker::default(),
             dirty_before_job: false,
+            preview: None,
         }
     }
 
     pub fn discard(&mut self) {
         self.working = None;
+        self.preview = None;
         self.texture = self.original.clone();
         self.size = self.source.size();
         self.dirty_before_job = false;
@@ -175,16 +177,32 @@ impl EditSession {
         Ok(())
     }
 
+    pub fn annotations(&self) -> Option<&AnnotationDocument> {
+        self.working
+            .as_ref()
+            .map(|work| &work.state.annotations)
+            .or(self.preview.as_ref())
+    }
+
     pub fn start(&mut self, ctx: &egui::Context, job: Job) -> Result<(), Key> {
         self.dirty_before_job = self.is_dirty();
+        let preview = self
+            .working
+            .as_ref()
+            .map(|work| work.state.annotations.clone());
         self.worker
-            .start(ctx.clone(), self.source.clone(), &mut self.working, job)
+            .start(ctx.clone(), self.source.clone(), &mut self.working, job)?;
+        self.preview = preview;
+        Ok(())
     }
 
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<Result<(), Key>> {
         let result = self.worker.poll(ctx, &mut self.working)?;
-        Some(result.map(|pixels| {
-            if let Some(work) = &self.working {
+        self.preview = None;
+        Some(result.map(|output| {
+            if let JobOutput::Pixels(pixels) = output
+                && let Some(work) = &self.working
+            {
                 self.size = work.state.pixels.size();
                 self.texture = load_texture(ctx, pixels);
             }

@@ -1,12 +1,53 @@
-use ab_glyph::{Font, FontRef, GlyphId, OutlinedGlyph, ScaleFont, point};
+use ab_glyph::{Font, FontRef, Glyph, GlyphId, OutlinedGlyph, ScaleFont, point};
 use tiny_skia::{Pixmap, Rect};
-use viewrs_core::CancelToken;
+use viewrs_core::{CancelToken, ImagePoint};
 
 use super::RasterFontRef;
-use crate::{AnnotateError, check_cancelled};
+use crate::{AnnotateError, AnnotationKind, check_cancelled};
+
+/// 字符基线和 em 边长均以原图像素为单位，font_index 指向传入的字体链。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PositionedGlyph {
+    pub character: char,
+    pub font_index: usize,
+    pub baseline: ImagePoint,
+    pub em_size: f32,
+}
+
+/// 预览沿用合成器的字体回退、换行和序号居中规则，不生成像素。
+pub fn layout_annotation_text(
+    kind: &AnnotationKind,
+    fonts: &[RasterFontRef],
+    cancel: &CancelToken,
+) -> Result<Vec<PositionedGlyph>, AnnotateError> {
+    check_cancelled(cancel)?;
+    let mut faces = Faces::default();
+    faces.load(fonts, cancel)?;
+    let mut glyphs = Vec::new();
+    faces.layout(kind, cancel, |index, face, character, glyph, _| {
+        let units = face.units_per_em().ok_or(AnnotateError::InvalidFont)?;
+        glyphs
+            .try_reserve(1)
+            .map_err(|_| AnnotateError::AllocationFailed)?;
+        glyphs.push(PositionedGlyph {
+            character,
+            font_index: index,
+            baseline: ImagePoint {
+                x: glyph.position.x.into(),
+                y: glyph.position.y.into(),
+            },
+            em_size: glyph.scale.y * units / face.height_unscaled(),
+        });
+        Ok(())
+    })?;
+    Ok(glyphs)
+}
+
+type Emit<'a, 'f> =
+    dyn FnMut(usize, &FontRef<'f>, char, Glyph, Rect) -> Result<(), AnnotateError> + 'a;
 
 #[derive(Default)]
-pub(super) struct Faces<'a>(Vec<FontRef<'a>>);
+pub(super) struct Faces<'a>(Vec<(usize, FontRef<'a>)>);
 
 impl<'a> Faces<'a> {
     pub(super) fn load(
@@ -20,12 +61,12 @@ impl<'a> Faces<'a> {
         self.0
             .try_reserve_exact(fonts.len())
             .map_err(|_| AnnotateError::AllocationFailed)?;
-        for data in fonts {
+        for (index, data) in fonts.iter().enumerate() {
             check_cancelled(cancel)?;
             if let Ok(face) = FontRef::try_from_slice_and_index(&data.bytes, data.face_index)
                 && face.height_unscaled() > 0.0
             {
-                self.0.push(face);
+                self.0.push((index, face));
             }
         }
         if self.0.is_empty() && !fonts.is_empty() {
@@ -34,24 +75,73 @@ impl<'a> Faces<'a> {
         Ok(())
     }
 
-    fn glyph(&self, ch: char) -> Result<(&FontRef<'a>, GlyphId), AnnotateError> {
-        for face in &self.0 {
+    fn glyph(&self, ch: char) -> Result<(usize, &FontRef<'a>, GlyphId), AnnotateError> {
+        for (index, face) in &self.0 {
             let id = face.glyph_id(ch);
             if id.0 != 0 && (ch.is_whitespace() || face.outline(id).is_some()) {
-                return Ok((face, id));
+                return Ok((*index, face, id));
             }
         }
         Err(AnnotateError::MissingGlyph(ch))
     }
 
-    pub(super) fn draw_box(
+    pub(super) fn draw(
         &self,
         canvas: &mut Pixmap,
+        kind: &AnnotationKind,
+        color: [u8; 4],
+        cancel: &CancelToken,
+    ) -> Result<(), AnnotateError> {
+        self.layout(kind, cancel, |_, face, _, glyph, clip| {
+            if let Some(outline) = face.outline_glyph(glyph) {
+                draw_glyph(canvas, &outline, clip, color, cancel)?;
+            } else if matches!(kind, AnnotationKind::Callout { .. }) {
+                return Err(AnnotateError::InvalidFont);
+            }
+            Ok(())
+        })
+    }
+
+    fn layout(
+        &self,
+        kind: &AnnotationKind,
+        cancel: &CancelToken,
+        mut emit: impl FnMut(usize, &FontRef<'a>, char, Glyph, Rect) -> Result<(), AnnotateError>,
+    ) -> Result<(), AnnotateError> {
+        match kind {
+            AnnotationKind::TextBox {
+                rect,
+                text,
+                font_size,
+            } => self.layout_box(
+                super::rectangle(*rect)?,
+                text,
+                *font_size as f32,
+                cancel,
+                &mut emit,
+            ),
+            AnnotationKind::Callout {
+                center,
+                radius,
+                number,
+            } => self.layout_number(
+                super::xy(*center)?,
+                *radius as f32,
+                *number,
+                cancel,
+                &mut emit,
+            ),
+            _ => Err(AnnotateError::InvalidGeometry),
+        }
+    }
+
+    fn layout_box(
+        &self,
         rect: Rect,
         text: &str,
         size: f32,
-        color: [u8; 4],
         cancel: &CancelToken,
+        emit: &mut Emit<'_, 'a>,
     ) -> Result<(), AnnotateError> {
         if !size.is_finite() || size <= 0.0 {
             return Err(AnnotateError::InvalidGeometry);
@@ -71,7 +161,7 @@ impl<'a> Faces<'a> {
                 y += size;
                 continue;
             }
-            let (face, id) = self.glyph(ch)?;
+            let (index, face, id) = self.glyph(ch)?;
             let scaled = face.as_scaled(size);
             let advance = scaled.h_advance(id);
             if x > rect.left() && x + advance > rect.right() {
@@ -82,22 +172,19 @@ impl<'a> Faces<'a> {
                 }
             }
             let glyph = id.with_scale_and_position(size, point(x, y + scaled.ascent()));
-            if let Some(outline) = face.outline_glyph(glyph) {
-                draw_glyph(canvas, &outline, rect, color, cancel)?;
-            }
+            emit(index, face, ch, glyph, rect)?;
             x += advance;
         }
         Ok(())
     }
 
-    pub(super) fn draw_number(
+    fn layout_number(
         &self,
-        canvas: &mut Pixmap,
         (cx, cy): (f32, f32),
         radius: f32,
         number: u32,
-        color: [u8; 4],
         cancel: &CancelToken,
+        emit: &mut Emit<'_, 'a>,
     ) -> Result<(), AnnotateError> {
         let digits = number.to_string();
         let mut width = 0.0;
@@ -111,7 +198,7 @@ impl<'a> Faces<'a> {
         // 以实际字形边界居中，避免不同字体的基线和左右留白造成数字偏移。
         for ch in digits.chars() {
             check_cancelled(cancel)?;
-            let (face, id) = self.glyph(ch)?;
+            let (index, face, id) = self.glyph(ch)?;
             let glyph = id.with_scale_and_position(64.0, point(width, 0.0));
             let bounds = face
                 .outline_glyph(glyph)
@@ -121,23 +208,20 @@ impl<'a> Faces<'a> {
             top = top.min(bounds.min.y);
             right = right.max(bounds.max.x);
             bottom = bottom.max(bounds.max.y);
-            glyphs.push((face, id, width));
+            glyphs.push((index, face, ch, id, width));
             width += face.as_scaled(64.0).h_advance(id);
         }
         let scale = radius * 1.4 / (right - left).max(bottom - top);
         let clip = Rect::from_ltrb(cx - radius, cy - radius, cx + radius, cy + radius)
             .ok_or(AnnotateError::InvalidGeometry)?;
-        for (face, id, x) in glyphs {
+        for (index, face, ch, id, x) in glyphs {
             check_cancelled(cancel)?;
             let origin = point(
                 cx + (x - (left + right) * 0.5) * scale,
                 cy - (top + bottom) * 0.5 * scale,
             );
             let glyph = id.with_scale_and_position(64.0 * scale, origin);
-            let outline = face
-                .outline_glyph(glyph)
-                .ok_or(AnnotateError::InvalidFont)?;
-            draw_glyph(canvas, &outline, clip, color, cancel)?;
+            emit(index, face, ch, glyph, clip)?;
         }
         Ok(())
     }

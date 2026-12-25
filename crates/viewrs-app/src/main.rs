@@ -35,9 +35,7 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             let has_chinese = font.is_some();
-            if let Some(font) = font {
-                cc.egui_ctx.set_fonts(platform::definitions(font));
-            }
+            platform::install_fonts(&cc.egui_ctx, font);
             cc.egui_ctx
                 .options_mut(|options| options.zoom_with_keyboard = false);
             let max_dimension = cc

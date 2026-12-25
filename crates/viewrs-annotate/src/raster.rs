@@ -1,4 +1,5 @@
 mod text;
+pub use text::{PositionedGlyph, layout_annotation_text};
 
 use std::sync::Arc;
 
@@ -222,31 +223,9 @@ fn draw<'a>(
         };
         canvas.stroke_path(&path, &paint(ink), &stroke, Transform::identity(), None);
     }
-    match kind {
-        TextBox {
-            rect,
-            text,
-            font_size,
-        } if !text.is_empty() => {
-            faces.load(fonts, cancel)?;
-            faces.draw_box(
-                canvas,
-                rectangle(*rect)?,
-                text,
-                *font_size as f32,
-                ink,
-                cancel,
-            )?;
-        }
-        Callout {
-            center,
-            radius,
-            number,
-        } => {
-            faces.load(fonts, cancel)?;
-            faces.draw_number(canvas, xy(*center)?, *radius as f32, *number, ink, cancel)?;
-        }
-        _ => {}
+    if matches!(kind, Callout { .. }) || matches!(kind,TextBox{text,..} if !text.is_empty()) {
+        faces.load(fonts, cancel)?;
+        faces.draw(canvas, kind, ink, cancel)?;
     }
     Ok(())
 }

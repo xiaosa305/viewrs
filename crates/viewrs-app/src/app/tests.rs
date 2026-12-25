@@ -163,19 +163,19 @@ fn keyboard_cycles_background_and_window_level() {
     }
 }
 
+#[derive(Debug)]
+struct Dropped(PathBuf);
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        panic!("native drops must only supply paths")
+    }
+}
+
 #[test]
 fn first_frame_drop_supersedes_cli_and_opens_the_first_valid_path_after_paint() {
-    #[derive(Debug)]
-    struct File(PathBuf);
-    impl egui::DroppedFile for File {
-        fn path(&self) -> &std::path::Path {
-            &self.0
-        }
-        fn bytes(&self) -> Result<Vec<u8>, String> {
-            panic!("native drops must only supply paths")
-        }
-    }
-
     let album = Album::new();
     let cli = album.image("1.pbm");
     let dropped = album.image("2.pbm");
@@ -184,8 +184,8 @@ fn first_frame_drop_supersedes_cli_and_opens_the_first_valid_path_after_paint() 
     let mut app = Viewrs::new(AppConfig::default(), true, vec![cli], ctx.clone(), 8192).unwrap();
     let input = egui::RawInput {
         dropped_files: vec![
-            std::sync::Arc::new(File(missing.clone())),
-            std::sync::Arc::new(File(dropped.clone())),
+            std::sync::Arc::new(Dropped(missing.clone())),
+            std::sync::Arc::new(Dropped(dropped.clone())),
         ],
         ..Default::default()
     };
@@ -693,11 +693,11 @@ fn local_edits_support_brush_and_rectangle_and_leave_annotations_unchanged() {
     }
 }
 
-fn click_tool(ctx: &egui::Context, app: &mut Viewrs, key: Key) {
+fn tool_position(ctx: &egui::Context, app: &mut Viewrs, key: Key) -> egui::Pos2 {
     let mut output = ctx.run_ui(Default::default(), |ui| app.show(ui));
     output.textures_delta.clear();
     let label = text(app.config.language, key);
-    let pos = output
+    output
         .shapes
         .iter()
         .find_map(|shape| match &shape.shape {
@@ -706,7 +706,11 @@ fn click_tool(ctx: &egui::Context, app: &mut Viewrs, key: Key) {
             }
             _ => None,
         })
-        .unwrap();
+        .unwrap()
+}
+
+fn click_tool(ctx: &egui::Context, app: &mut Viewrs, key: Key) {
+    let pos = tool_position(ctx, app, key);
     let button = |pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -788,4 +792,293 @@ fn pixel_toolbar_clicks_submit_once_and_resize_modal_blocks_shortcuts() {
     assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Mesh(mesh) if mesh.texture_id==texture && shape.clip_rect.height()>100.0)));
     frame(&ctx, &mut app, Some(InputKey::Escape), false);
     assert!(!app.pixel.active());
+}
+
+fn canvas_input(
+    ctx: &egui::Context,
+    app: &mut Viewrs,
+    events: Vec<egui::Event>,
+) -> egui::FullOutput {
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            events,
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    out.textures_delta.clear();
+    out
+}
+
+fn draw_gesture(ctx: &egui::Context, app: &mut Viewrs, start: egui::Pos2, end: egui::Pos2) {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        pressed,
+        button: egui::PointerButton::Primary,
+        modifiers: egui::Modifiers::NONE,
+    };
+    canvas_input(
+        ctx,
+        app,
+        vec![
+            egui::Event::PointerMoved(start),
+            button(start, true),
+            egui::Event::PointerMoved(end),
+            button(end, false),
+        ],
+    );
+}
+
+fn annotation_app(ctx: &egui::Context, album: &Album) -> Viewrs {
+    let mut app = loaded_app(ctx, album);
+    app.switch_language();
+    click_tool(ctx, &mut app, Key::AnnotationTools);
+    settle_job(ctx, &mut app);
+    assert!(app.annotating);
+    assert!(!app.dirty());
+    let session = app.session().unwrap();
+    assert_eq!(session.texture.id(), session.original.id());
+    assert!(session.working.is_some());
+    app.edit(
+        ctx,
+        EditRequest::Resize(
+            ImageSize {
+                width: 320,
+                height: 240,
+            },
+            viewrs_edit::ResampleFilter::Nearest,
+        ),
+    );
+    settle_job(ctx, &mut app);
+    app
+}
+
+fn start_text(ctx: &egui::Context, app: &mut Viewrs) {
+    click_tool(ctx, app, Key::TextBox);
+    let center = app.canvas_rect.center();
+    draw_gesture(
+        ctx,
+        app,
+        center - egui::vec2(85.0, 36.0),
+        center + egui::vec2(85.0, 36.0),
+    );
+    assert!(app.annotation.editing());
+    frame(ctx, app, None, false);
+    canvas_input(ctx, app, vec![egui::Event::Text("Bt+01".into())]);
+}
+
+#[test]
+fn annotation_text_focus_blocks_viewer_and_commits_before_switch_or_close() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    start_text(&ctx, &mut app);
+    let zoom = app.canvas.percent();
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            press(InputKey::B, egui::Modifiers::NONE),
+            press(InputKey::T, egui::Modifiers::NONE),
+            press(InputKey::ArrowRight, egui::Modifiers::NONE),
+            press(InputKey::Plus, egui::Modifiers::NONE),
+            press(InputKey::C, egui::Modifiers::CTRL),
+            press(InputKey::S, egui::Modifiers::CTRL),
+        ],
+    );
+    assert_eq!(app.canvas.percent(), zoom);
+    assert_eq!(app.canvas.background, Background::Checkerboard);
+    assert!(!app.on_top && !app.busy() && app.pending.is_none());
+    assert!(app.annotation.editing());
+    let edit_id = ctx.memory(|m| m.focused()).unwrap();
+    assert!(egui::TextEdit::load_state(&ctx, edit_id).is_some());
+    let pos = tool_position(&ctx, &mut app, Key::EditTools);
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::Text("X".into()),
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    assert!(!app.annotation.editing());
+    assert!(!ctx.memory(|m| m.has_focus(edit_id)));
+    assert!(egui::TextEdit::load_state(&ctx, edit_id).is_none());
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+    );
+    assert!(!app.annotating && !app.annotation.editing());
+    let has_text = |app: &Viewrs| {
+        app.session()
+            .unwrap()
+            .annotations()
+            .unwrap()
+            .annotations()
+            .iter()
+            .all(|item| matches!(&item.kind,AnnotationKind::TextBox{text,..} if text=="Bt+01X"))
+    };
+    assert!(has_text(&app));
+    click_tool(&ctx, &mut app, Key::AnnotationTools);
+    start_text(&ctx, &mut app);
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let mut mock = eframe::Frame::_new_kittest();
+    input.events.push(egui::Event::Text("X".into()));
+    let edit_id = ctx.memory(|m| m.focused()).unwrap();
+    let logic = ctx.run_logic(&input, |ctx| eframe::App::logic(&mut app, ctx, &mut mock));
+    assert!(
+        logic.viewport_commands[&egui::ViewportId::ROOT].contains(&ViewportCommand::CancelClose)
+    );
+    assert!(app.pending.is_none() && app.annotation.editing());
+    let mut output = ctx.run_ui(input, |ui| app.show(ui));
+    output.textures_delta.clear();
+    assert!(matches!(app.pending, Some(PendingAction::Close)));
+    assert!(!app.annotation.editing());
+    assert!(egui::TextEdit::load_state(&ctx, edit_id).is_none());
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .annotations()
+            .unwrap()
+            .annotations()
+            .len(),
+        2
+    );
+    assert!(has_text(&app));
+}
+
+#[test]
+fn preview_draws_in_document_order_and_preserves_selection_layout_and_busy_snapshot() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    let original = app.canvas_rect;
+    for tool in [
+        Key::Rectangle,
+        Key::RoundedRect,
+        Key::Ellipse,
+        Key::Line,
+        Key::Arrow,
+        Key::Freehand,
+        Key::Highlighter,
+        Key::Callout,
+    ] {
+        click_tool(&ctx, &mut app, tool);
+        let center = app.canvas_rect.center();
+        draw_gesture(
+            &ctx,
+            &mut app,
+            center - egui::vec2(65.0, 35.0),
+            center + egui::vec2(65.0, 35.0),
+        );
+    }
+    let doc = app.session().unwrap().annotations().unwrap();
+    assert_eq!(doc.annotations().len(), 8);
+    assert_eq!(doc.next_callout_number(), 2);
+    click_tool(&ctx, &mut app, Key::Select);
+    let point = app.canvas_rect.center() - egui::vec2(65.0, 35.0);
+    draw_gesture(&ctx, &mut app, point, point);
+    assert!(app.annotation.selected().is_some());
+    let output = canvas_input(&ctx, &mut app, vec![]);
+    assert_eq!(app.canvas_rect, original);
+    let shapes = &output.shapes;
+    let tag=shapes.iter().position(|shape| {
+        matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()=="1" && app.canvas_rect.contains(t.pos))
+    }).unwrap();
+    assert!(
+        shapes[..tag]
+            .iter()
+            .any(|shape| matches!(&shape.shape, egui::Shape::Ellipse(_)))
+    );
+    assert!(
+        shapes[tag + 1..]
+            .iter()
+            .any(|shape| matches!(&shape.shape,egui::Shape::Circle(circle) if circle.radius==4.0))
+    );
+    app.history(&ctx, false);
+    assert!(app.busy());
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .annotations()
+            .unwrap()
+            .annotations()
+            .len(),
+        8
+    );
+    settle_job(&ctx, &mut app);
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .annotations()
+            .unwrap()
+            .next_callout_number(),
+        1
+    );
+    app.history(&ctx, true);
+    settle_job(&ctx, &mut app);
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .annotations()
+            .unwrap()
+            .next_callout_number(),
+        2
+    );
+}
+
+#[test]
+fn inline_text_is_committed_before_focus_loss_and_dropped_file_guard() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    start_text(&ctx, &mut app);
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            focused: false,
+            events: vec![egui::Event::WindowFocused(false)],
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    out.textures_delta.clear();
+    assert!(!app.annotation.editing());
+    frame(&ctx, &mut app, None, false);
+    start_text(&ctx, &mut app);
+    let edit_id = ctx.memory(|m| m.focused()).unwrap();
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Paste("Y".into())],
+            dropped_files: vec![std::sync::Arc::new(Dropped(album.0.join("2.pbm")))],
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    out.textures_delta.clear();
+    assert!(egui::TextEdit::load_state(&ctx, edit_id).is_none());
+    assert!(matches!(app.pending, Some(PendingAction::Open(_))));
+    assert!(!app.annotation.editing() && !app.viewer.loading());
+    let items = app.session().unwrap().annotations().unwrap().annotations();
+    assert_eq!(items.len(), 2);
+    for (item, expected) in items.iter().zip(["Bt+01", "Bt+01Y"]) {
+        assert!(matches!(&item.kind, AnnotationKind::TextBox{text,..} if text==expected));
+    }
 }

@@ -16,6 +16,8 @@ impl Viewrs {
         {
             return;
         }
+        self.commit_text(ctx);
+        self.annotation.cancel_drag();
         if let Some(session) = self.session() {
             session.worker.cancel();
         }
@@ -40,6 +42,7 @@ impl Viewrs {
             image.session.discard();
             self.canvas.view = None;
             self.pixel = Default::default();
+            self.reset_annotation();
         }
         self.resume_pending(ctx);
     }

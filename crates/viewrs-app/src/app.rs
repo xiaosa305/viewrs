@@ -1,7 +1,10 @@
+mod annotation;
+mod annotation_host;
 mod canvas;
 mod document;
 mod guard;
 mod pixel;
+mod preview;
 mod scan;
 mod viewer;
 mod worker;
@@ -12,6 +15,7 @@ use eframe::egui::{self, Color32, Key as InputKey, ViewportCommand, WindowLevel}
 use viewrs_core::{AppConfig, Language};
 
 use crate::i18n::{Key, text};
+use annotation::AnnotationTools;
 use canvas::{Action, Background, Canvas};
 use document::EditSession;
 use guard::PendingAction;
@@ -27,11 +31,15 @@ pub struct Viewrs {
     viewer: Viewer,
     canvas: Canvas,
     pixel: PixelTools,
+    annotation: AnnotationTools,
+    annotating: bool,
+    canvas_rect: egui::Rect,
     max_dimension: u32,
     fullscreen: bool,
     on_top: bool,
     last_title: String,
     pending: Option<PendingAction>,
+    close_after_text: bool,
     save_requested: bool,
 }
 
@@ -49,11 +57,15 @@ impl Viewrs {
             has_chinese,
             paths,
             pending: None,
+            close_after_text: false,
             save_requested: false,
             first_frame: None,
             viewer: Viewer::new(ctx, max_dimension)?,
             canvas: Canvas::default(),
             pixel: PixelTools::default(),
+            annotation: AnnotationTools::default(),
+            annotating: false,
+            canvas_rect: egui::Rect::NOTHING,
             max_dimension,
             fullscreen: false,
             on_top: false,
@@ -112,6 +124,8 @@ impl Viewrs {
     }
 
     fn history(&mut self, ctx: &egui::Context, redo: bool) {
+        self.commit_text(ctx);
+        self.annotation.cancel_drag();
         if self.editable()
             && let Some(image) = &mut self.viewer.current_image
         {
@@ -129,6 +143,9 @@ impl Viewrs {
             let size = image.session.size;
             if let Some(result) = image.session.poll(ctx) {
                 self.viewer.error = result.err();
+                if let Some(doc) = image.session.annotations() {
+                    self.annotation.applied(doc);
+                }
                 if image.session.size != size {
                     self.pixel = PixelTools::default();
                     self.canvas.view = None;
@@ -187,6 +204,22 @@ impl Viewrs {
             return;
         }
         match key {
+            Delete | Backspace | Escape
+                if self.annotating
+                    && !repeat
+                    && self.editable()
+                    && (key != Escape || !self.fullscreen) =>
+            {
+                if let Some(doc) = self
+                    .viewer
+                    .current_image
+                    .as_ref()
+                    .and_then(|image| image.session.annotations())
+                    && let Some(command) = self.annotation.key(key, doc)
+                {
+                    self.annotate(ctx, command);
+                }
+            }
             Escape if self.busy() => {
                 if let Some(session) = self.session() {
                     session.worker.cancel();
@@ -227,6 +260,18 @@ impl Viewrs {
             Self::tool_row(ui, "viewer", |ui| {
                 let loaded = self.viewer.current_image.is_some();
                 if loaded {
+                    ui.add_enabled_ui(self.editable(), |ui| {
+                        for (mode, key) in [(false, Key::EditTools), (true, Key::AnnotationTools)] {
+                            if ui
+                                .selectable_label(self.annotating == mode, label(key))
+                                .clicked()
+                                && self.annotating != mode
+                            {
+                                self.set_annotating(ui.ctx(), mode);
+                            }
+                        }
+                    });
+                    ui.separator();
                     for (key, redo, enabled) in [
                         (
                             Key::Undo,
@@ -302,6 +347,10 @@ impl Viewrs {
             if let Some(size) = self.session().map(|session| session.size) {
                 let ready = self.editable();
                 ui.add_enabled_ui(ready, |ui| {
+                    if self.annotating {
+                        self.annotation_bar(ui);
+                        return;
+                    }
                     let request =
                         Self::tool_row(ui, "pixel", |ui| self.pixel.toolbar(ui, language, size));
                     if let Some(request) = request {
@@ -390,8 +439,19 @@ impl Viewrs {
         let ctx = ui.ctx().clone();
         let frame = ctx.cumulative_frame_nr();
         let first = *self.first_frame.get_or_insert(frame) == frame;
+        let was_editing = self.annotation.editing();
         if ctx.current_pass_index() == 0 {
             self.poll_job(&ctx);
+            if was_editing && (self.close_after_text || !self.paths.is_empty() || ctx.input(|input| {
+                !input.raw.dropped_files.is_empty() || input.events.iter().any(|event|matches!(
+                    event,egui::Event::PointerButton{pressed:true,button:egui::PointerButton::Primary,pos,..} if pos.y < self.canvas_rect.top()
+                ))
+            })) {
+                self.finish_inline_input(&ctx);
+            }
+            if std::mem::take(&mut self.close_after_text) {
+                self.request(&ctx, PendingAction::Close);
+            }
             if let Some(fullscreen) = ctx.input(|input| input.viewport().fullscreen) {
                 self.fullscreen = fullscreen;
             }
@@ -417,6 +477,7 @@ impl Viewrs {
         let popup = egui::Popup::is_any_open(&ctx);
         if ctx.current_pass_index() == 0
             && !ctx.egui_wants_keyboard_input()
+            && !was_editing
             && !self.pixel.modal()
             && !popup
         {
@@ -444,6 +505,7 @@ impl Viewrs {
             }
         }
         if self.viewer.poll(&ctx) {
+            self.reset_annotation();
             self.pixel = PixelTools::default();
             self.canvas.view = None;
         }
@@ -468,8 +530,10 @@ impl Viewrs {
                         .as_ref()
                         .map(|image| &image.session),
                     action,
-                    !self.pixel.active(),
+                    !self.pixel.active() && !self.annotating,
                 );
+                self.canvas_rect = canvas;
+                self.annotation_canvas(ui, canvas);
                 if self.pixel.active()
                     && self.editable()
                     && ui.is_enabled()
@@ -522,14 +586,20 @@ impl Viewrs {
 impl eframe::App for Viewrs {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 最小化或被遮挡时 eframe 只运行 logic，关闭事件也必须在这里拦截。
-        if ctx.input(|input| input.viewport().close_requested())
-            && (self.dirty() || self.busy() || self.pending.is_some())
-        {
+        if !ctx.input(|input| input.viewport().close_requested()) {
+            return;
+        }
+        if self.annotation.editing() || self.dirty() || self.busy() || self.pending.is_some() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if ctx.input(|input| input.viewport().minimized == Some(true)) {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             }
-            self.request(ctx, PendingAction::Close);
+            if self.annotation.editing() {
+                // logic 阶段没有本帧文本事件，等待 UI 消费后再判断是否需要保存。
+                self.close_after_text = true;
+            } else {
+                self.request(ctx, PendingAction::Close);
+            }
             ctx.request_repaint();
         }
     }
