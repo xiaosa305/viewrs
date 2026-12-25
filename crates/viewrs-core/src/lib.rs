@@ -1,11 +1,16 @@
 mod config;
 mod directory;
+mod history;
 mod natural_sort;
 mod viewport;
 
 pub use config::{AppConfig, Language};
 pub use directory::{
     DirectoryIndex, WrapMode, is_supported_image_extension, is_supported_image_path,
+};
+pub use history::{
+    Command, CommandStack, DEFAULT_MAX_BYTES, DEFAULT_MAX_STEPS, ExecuteOutcome, HistoryLimits,
+    HistoryStats,
 };
 pub use natural_sort::natural_cmp;
 pub use viewport::{

@@ -12,6 +12,8 @@
 | viewrs-annotate | core | 会话内矢量对象、命中检测、导出时栅格化 |
 | viewrs-app | core、codec、edit、annotate | 桌面入口、界面、语言与字体、任务协调、纹理生命周期、平台集成 |
 
+P2-T1 在 `viewrs-core` 中提供 `Command<Target>` 和 `CommandStack<C>`，统一管理撤销、重做、命令合并、保存点及字节和步数上限。具体编辑和标注命令由各业务模块实现。
+
 宿主使用 eframe 0.38.1 重导出的 egui 和 Wgpu 渲染器，启用 default_fonts、wgpu、x11。系统能力通过 `Platform` trait 提供。除入口子系统属性和条件编译选择外，Windows 实现仅在 `crates/viewrs-app/src/platform/windows.rs`，其他平台使用安全 Stub。解码优先纯 Rust，HEIC、完整相机 RAW 等后续通过可选特性隔离。
 
 ## 冷启动
