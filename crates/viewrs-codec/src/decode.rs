@@ -73,6 +73,9 @@ pub fn decode_bytes(
     if pixels > budget / bytes_per_pixel {
         return Err(DecodeError::LimitExceeded);
     }
+    // 与方向读取保持一致，元数据不可读时仍尝试解码像素。
+    let raw_exif = decoder.exif_metadata().unwrap_or(None);
+    check_cancelled(cancel)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     if matches!(
         orientation,
@@ -103,6 +106,7 @@ pub fn decode_bytes(
             .map_err(|_| DecodeError::InvalidDimensions)?,
         format,
         orientation: orientation.into(),
+        raw_exif,
     })
 }
 

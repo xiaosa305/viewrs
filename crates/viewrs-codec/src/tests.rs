@@ -408,3 +408,58 @@ fn lru_updates_promotes_evicts_and_respects_stamps() {
     assert!(!cache.insert(a.into(), stamp, small));
     assert!(cache.is_empty());
 }
+
+#[test]
+fn rotated_jpeg_keeps_original_exif_for_export_and_cache_accounting() {
+    let image = Arc::new(decode(&tagged(Format::Jpeg, Some(6))));
+    assert_eq!(image.raw_exif(), Some(tiff(6).as_slice()));
+    assert_eq!(image.orientation(), ExifOrientation::Rotate90);
+    assert_eq!((image.width(), image.height()), (2, 3));
+    let token = CancelToken::new();
+    for exif_policy in [ExifPolicy::Strip, ExifPolicy::PreserveNormalized] {
+        let options = ExportOptions {
+            format: ExportFormat::Jpeg { quality: 100 },
+            raw_exif: image.raw_exif().map(<[u8]>::to_vec),
+            exif_policy,
+            ..Default::default()
+        };
+        let encoded = encode_to_bytes(image.as_rgba_buffer(), &options, &token).unwrap();
+        let decoded = decode(&encoded.bytes);
+        assert_eq!(decoded.size(), image.size());
+        assert_eq!(decoded.orientation(), ExifOrientation::Normal);
+        assert!(
+            decoded
+                .rgba8()
+                .iter()
+                .zip(image.rgba8())
+                .all(|(a, b)| a.abs_diff(*b) <= 3)
+        );
+        if exif_policy == ExifPolicy::Strip {
+            assert_eq!(encoded.outcome.exif_status, ExifWriteStatus::Stripped);
+            assert!(!encoded.outcome.exif_preserved);
+            assert_eq!(decoded.raw_exif(), None);
+        } else {
+            assert_eq!(
+                encoded.outcome.exif_status,
+                ExifWriteStatus::PreservedNormalized
+            );
+            assert!(encoded.outcome.exif_preserved);
+            assert_eq!(decoded.raw_exif(), Some(tiff(1).as_slice()));
+        }
+    }
+    assert_eq!(image.raw_exif(), Some(tiff(6).as_slice()));
+    assert_eq!(image.byte_size(), 24);
+    let bytes = 24 + tiff(6).len();
+    let mut cache = ImageCache::new(bytes - 1);
+    let stamp = Some(FileStamp {
+        len: 100,
+        modified: SystemTime::UNIX_EPOCH,
+    });
+    assert!(!cache.insert("tagged".into(), stamp, image.clone()));
+    cache.set_max_bytes(bytes);
+    assert!(cache.insert("tagged".into(), stamp, image));
+    assert_eq!(cache.stats().current_bytes, bytes);
+    cache.set_max_bytes(bytes - 1);
+    assert_eq!(cache.stats().current_bytes, 0);
+    assert!(cache.is_empty());
+}

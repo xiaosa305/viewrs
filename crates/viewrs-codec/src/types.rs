@@ -115,6 +115,7 @@ pub struct DecodedImage {
     pub(crate) buffer: RgbaBuffer,
     pub(crate) format: ImageFormat,
     pub(crate) orientation: ExifOrientation,
+    pub(crate) raw_exif: Option<Vec<u8>>,
 }
 
 impl DecodedImage {
@@ -141,6 +142,9 @@ impl DecodedImage {
     }
     pub fn orientation(&self) -> ExifOrientation {
         self.orientation
+    }
+    pub fn raw_exif(&self) -> Option<&[u8]> {
+        self.raw_exif.as_deref()
     }
     pub fn byte_size(&self) -> usize {
         self.buffer.byte_size()
