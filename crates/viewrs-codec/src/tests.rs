@@ -61,6 +61,25 @@ fn solid(color: [u8; 4]) -> RgbaImage {
 }
 
 #[test]
+fn decoded_image_shares_straight_rgba_storage_with_core() {
+    let color = [231, 107, 53, 80];
+    let bytes = encode(solid(color).into(), Format::Png);
+    let cancel: viewrs_core::CancelToken = CancelToken::new();
+    let image = decode_bytes(&bytes, None, &DecodeLimits::default(), &cancel).unwrap();
+    let buffer = image.as_rgba_buffer();
+    assert_eq!(buffer.size(), image.size());
+    assert_eq!(buffer.byte_size(), image.byte_size());
+    assert_eq!(buffer.as_bytes(), color.repeat(6));
+    let pixels = image.rgba8().as_ptr();
+    assert_eq!(buffer.as_bytes().as_ptr(), pixels);
+
+    let owned = image.into_rgba_buffer();
+    assert_eq!((owned.width(), owned.height()), (3, 2));
+    assert_eq!(owned.as_bytes().as_ptr(), pixels);
+    assert_eq!(owned.into_raw(), color.repeat(6));
+}
+
+#[test]
 fn supported_formats_and_magic_before_extension() {
     for (extension, format) in [
         ("JpEg", ImageFormat::Jpeg),

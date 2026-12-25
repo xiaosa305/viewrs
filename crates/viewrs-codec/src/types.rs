@@ -1,7 +1,7 @@
 use std::{fmt, io, path::PathBuf};
 
 use image::{ImageFormat as Format, metadata::Orientation};
-use viewrs_core::ImageSize;
+use viewrs_core::{ImageSize, RgbaBuffer};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ImageFormat {
@@ -112,24 +112,29 @@ impl From<ExifOrientation> for Orientation {
 /// 原始方向保留在 orientation 中，尺寸和紧密排列的 RGBA8 像素均已修正。
 #[derive(Debug)]
 pub struct DecodedImage {
-    pub(crate) size: ImageSize,
-    pub(crate) rgba8: Vec<u8>,
+    pub(crate) buffer: RgbaBuffer,
     pub(crate) format: ImageFormat,
     pub(crate) orientation: ExifOrientation,
 }
 
 impl DecodedImage {
     pub fn size(&self) -> ImageSize {
-        self.size
+        self.buffer.size()
     }
     pub fn width(&self) -> u32 {
-        self.size.width
+        self.buffer.width()
     }
     pub fn height(&self) -> u32 {
-        self.size.height
+        self.buffer.height()
     }
     pub fn rgba8(&self) -> &[u8] {
-        &self.rgba8
+        self.buffer.as_bytes()
+    }
+    pub fn as_rgba_buffer(&self) -> &RgbaBuffer {
+        &self.buffer
+    }
+    pub fn into_rgba_buffer(self) -> RgbaBuffer {
+        self.buffer
     }
     pub fn format(&self) -> ImageFormat {
         self.format
@@ -138,7 +143,7 @@ impl DecodedImage {
         self.orientation
     }
     pub fn byte_size(&self) -> usize {
-        self.rgba8.len()
+        self.buffer.byte_size()
     }
 }
 
