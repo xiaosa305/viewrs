@@ -1,6 +1,9 @@
 mod canvas;
+mod document;
+mod guard;
 mod scan;
 mod viewer;
+mod worker;
 
 use std::path::PathBuf;
 
@@ -9,6 +12,8 @@ use viewrs_core::{AppConfig, Language};
 
 use crate::i18n::{Key, text};
 use canvas::{Action, Background, Canvas};
+use document::EditSession;
+use guard::PendingAction;
 use viewer::Viewer;
 
 pub struct Viewrs {
@@ -21,6 +26,8 @@ pub struct Viewrs {
     fullscreen: bool,
     on_top: bool,
     last_title: String,
+    pending: Option<PendingAction>,
+    save_requested: bool,
 }
 
 impl Viewrs {
@@ -36,6 +43,8 @@ impl Viewrs {
             config,
             has_chinese,
             paths,
+            pending: None,
+            save_requested: false,
             first_frame: None,
             viewer: Viewer::new(ctx, max_dimension)?,
             canvas: Canvas::default(),
@@ -51,8 +60,56 @@ impl Viewrs {
         };
     }
 
+    fn session(&self) -> Option<&EditSession> {
+        self.viewer
+            .current_image
+            .as_ref()
+            .map(|image| &image.session)
+    }
+
+    fn dirty(&self) -> bool {
+        self.session().is_some_and(EditSession::is_dirty)
+    }
+
+    fn busy(&self) -> bool {
+        self.session().is_some_and(|session| session.worker.busy())
+    }
+
+    fn editable(&self) -> bool {
+        self.pending.is_none() && !self.viewer.loading() && !self.busy() && self.session().is_some()
+    }
+
+    fn history(&mut self, ctx: &egui::Context, redo: bool) {
+        if self.editable()
+            && let Some(image) = &mut self.viewer.current_image
+        {
+            let result = if redo {
+                image.session.redo(ctx)
+            } else {
+                image.session.undo(ctx)
+            };
+            self.viewer.error = result.err();
+        }
+    }
+
+    fn poll_job(&mut self, ctx: &egui::Context) {
+        if let Some(image) = &mut self.viewer.current_image {
+            let size = image.session.size;
+            if let Some(result) = image.session.poll(ctx) {
+                self.viewer.error = result.err();
+                if image.session.size != size {
+                    self.canvas.view = None;
+                }
+                self.resume_pending(ctx);
+            }
+        }
+    }
+
     fn sync_title(&mut self, ctx: &egui::Context) {
-        let title = self.viewer.title(text(self.config.language, Key::Title));
+        let mut title = self.viewer.title(text(self.config.language, Key::Title));
+        if self.dirty() {
+            title.insert(0, '*');
+        }
         if title != self.last_title {
             ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
             self.last_title = title;
@@ -83,6 +140,13 @@ impl Viewrs {
         action: &mut Option<Action>,
     ) {
         use InputKey::*;
+        if !modifiers.alt && !repeat && (modifiers.ctrl || modifiers.command) {
+            match key {
+                Z => self.history(ctx, modifiers.shift),
+                Y if !modifiers.shift => self.history(ctx, true),
+                _ => {}
+            }
+        }
         if modifiers.alt
             || ((modifiers.ctrl || modifiers.command)
                 && !matches!(key, Plus | Equals | Minus | Num0 | Num1))
@@ -90,7 +154,9 @@ impl Viewrs {
             return;
         }
         match key {
-            ArrowRight | PageDown | ArrowLeft | PageUp | Home | End => self.viewer.navigate(key),
+            ArrowRight | PageDown | ArrowLeft | PageUp | Home | End => {
+                self.request(ctx, PendingAction::Navigate(key))
+            }
             Plus | Equals => *action = Some(Action::Zoom(1.2)),
             Minus => *action = Some(Action::Zoom(1.0 / 1.2)),
             Num0 => *action = Some(Action::Fit),
@@ -115,6 +181,34 @@ impl Viewrs {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.horizontal_wrapped(|ui| {
                 let loaded = self.viewer.current_image.is_some();
+                if loaded {
+                    for (key, redo, enabled) in [
+                        (
+                            Key::Undo,
+                            false,
+                            self.session().is_some_and(EditSession::can_undo),
+                        ),
+                        (
+                            Key::Redo,
+                            true,
+                            self.session().is_some_and(EditSession::can_redo),
+                        ),
+                    ] {
+                        if ui
+                            .add_enabled(self.editable() && enabled, egui::Button::new(label(key)))
+                            .clicked()
+                        {
+                            self.history(ui.ctx(), redo);
+                        }
+                    }
+                    if let Some(session) = self.session()
+                        && session.worker.busy()
+                        && ui.button(label(Key::Cancel)).clicked()
+                    {
+                        session.worker.cancel();
+                    }
+                    ui.separator();
+                }
                 for (key, request) in [
                     (Key::ZoomOut, Action::Zoom(1.0 / 1.2)),
                     (Key::ZoomIn, Action::Zoom(1.2)),
@@ -171,7 +265,9 @@ impl Viewrs {
         } else {
             Color32::WHITE
         };
-        let message = if self.viewer.loading() {
+        let message = if self.busy() {
+            Some(Key::Busy)
+        } else if self.viewer.loading() {
             Some(Key::Loading)
         } else {
             self.viewer.error
@@ -223,11 +319,12 @@ impl Viewrs {
         let frame = ctx.cumulative_frame_nr();
         let first = *self.first_frame.get_or_insert(frame) == frame;
         if ctx.current_pass_index() == 0 {
+            self.poll_job(&ctx);
             if let Some(fullscreen) = ctx.input(|input| input.viewport().fullscreen) {
                 self.fullscreen = fullscreen;
             }
             ctx.input(|input| {
-                if !input.raw.dropped_files.is_empty() {
+                if self.pending.is_none() && !input.raw.dropped_files.is_empty() {
                     self.paths = input
                         .raw
                         .dropped_files
@@ -238,10 +335,11 @@ impl Viewrs {
             });
         }
         if !first && !self.paths.is_empty() {
-            self.viewer.open(std::mem::take(&mut self.paths));
+            let paths = std::mem::take(&mut self.paths);
+            self.request(&ctx, PendingAction::Open(paths));
         }
         let mut action = None;
-        if ctx.current_pass_index() == 0 {
+        if ctx.current_pass_index() == 0 && !ctx.egui_wants_keyboard_input() {
             let keys = ctx.input(|input| {
                 input
                     .events
@@ -259,11 +357,17 @@ impl Viewrs {
                     .collect::<Vec<_>>()
             });
             for (key, repeat, modifiers) in keys {
+                if self.pending.is_some() {
+                    break;
+                }
                 self.key(&ctx, key, repeat, modifiers, &mut action);
             }
         }
         if self.viewer.poll(&ctx) {
             self.canvas.view = None;
+        }
+        if self.pending.is_some() {
+            ui.disable();
         }
         if !self.fullscreen {
             self.toolbar(ui, &mut action);
@@ -273,9 +377,14 @@ impl Viewrs {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 let percent = self.canvas.percent();
-                let canvas = self
-                    .canvas
-                    .paint(ui, self.viewer.current_image.as_ref(), action);
+                let canvas = self.canvas.paint(
+                    ui,
+                    self.viewer
+                        .current_image
+                        .as_ref()
+                        .map(|image| &image.session),
+                    action,
+                );
                 if percent != self.canvas.percent() {
                     ctx.request_repaint();
                 }
@@ -296,6 +405,7 @@ impl Viewrs {
                 Color32::WHITE,
             );
         }
+        self.unsaved_dialog(&ctx);
         if first {
             ctx.request_repaint();
         }
@@ -303,6 +413,20 @@ impl Viewrs {
 }
 
 impl eframe::App for Viewrs {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // 最小化或被遮挡时 eframe 只运行 logic，关闭事件也必须在这里拦截。
+        if ctx.input(|input| input.viewport().close_requested())
+            && (self.dirty() || self.busy() || self.pending.is_some())
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if ctx.input(|input| input.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            }
+            self.request(ctx, PendingAction::Close);
+            ctx.request_repaint();
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.show(ui);
     }

@@ -1,6 +1,11 @@
-use std::{env, fs, path::PathBuf, sync::Arc};
+use std::{
+    env, fs, io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use eframe::egui::{self, FontData, FontDefinitions, FontId, text::Fonts};
+use viewrs_core::RgbaBuffer;
 
 use super::{FONT_NAME, Platform};
 
@@ -17,6 +22,32 @@ impl Platform for System {
                 labels.iter().all(|s| probe.has_glyphs(&id, s))
             },
         )
+    }
+
+    fn pick_save_path(suggested: &Path, extension: &str) -> Option<PathBuf> {
+        let mut dialog =
+            rfd::FileDialog::new().add_filter(extension.to_ascii_uppercase(), &[extension]);
+        if let Some(directory) = suggested
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            dialog = dialog.set_directory(directory);
+        }
+        if let Some(name) = suggested.file_name().and_then(|name| name.to_str()) {
+            dialog = dialog.set_file_name(name);
+        }
+        dialog.save_file()
+    }
+
+    fn copy_rgba_to_clipboard(pixels: &RgbaBuffer) -> io::Result<()> {
+        let image = arboard::ImageData {
+            width: pixels.width() as usize,
+            height: pixels.height() as usize,
+            bytes: pixels.as_bytes().into(),
+        };
+        arboard::Clipboard::new()
+            .and_then(|mut clipboard| clipboard.set_image(image))
+            .map_err(io::Error::other)
     }
 }
 

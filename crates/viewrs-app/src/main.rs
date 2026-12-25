@@ -6,10 +6,9 @@ mod platform;
 
 use app::Viewrs;
 use eframe::egui;
-use platform::{Platform, System};
-use viewrs_annotate as _;
+pub use platform::Platform;
+use platform::System;
 use viewrs_core::{AppConfig, Language};
-use viewrs_edit as _;
 
 fn main() -> eframe::Result {
     let font = System::chinese_font(&i18n::chinese_labels());

@@ -3,7 +3,7 @@ use viewrs_core::{
     FitMode, ImageSize, ScreenPoint, ScreenVec, ViewportSize, ViewportTransform, ZoomLimits,
 };
 
-use super::viewer::LoadedImage;
+use super::document::EditSession;
 use crate::i18n::Key;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +135,10 @@ impl View {
     ) {
         let canvas = response.rect;
         let center = canvas.size() * 0.5;
+        if !response.enabled() {
+            self.drag = None;
+            return;
+        }
         if response.double_clicked() {
             action = Some(if self.mode == Mode::Fit {
                 Action::Actual
@@ -225,7 +229,7 @@ impl Canvas {
     pub fn paint(
         &mut self,
         ui: &mut egui::Ui,
-        image: Option<&LoadedImage>,
+        image: Option<&EditSession>,
         action: Option<Action>,
     ) -> Rect {
         let (response, painter) =

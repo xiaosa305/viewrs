@@ -25,6 +25,15 @@ pub enum Key {
     Unsupported,
     TooLarge,
     DecodeError,
+    Undo,
+    Redo,
+    Unsaved,
+    Save,
+    Discard,
+    Cancel,
+    Cancelled,
+    Busy,
+    EditFailed,
     ScanError,
 }
 
@@ -53,6 +62,15 @@ impl Key {
         Self::Unsupported,
         Self::TooLarge,
         Self::DecodeError,
+        Self::Undo,
+        Self::Redo,
+        Self::Unsaved,
+        Self::Save,
+        Self::Discard,
+        Self::Cancel,
+        Self::Cancelled,
+        Self::Busy,
+        Self::EditFailed,
         Self::ScanError,
     ];
 }
@@ -94,6 +112,15 @@ pub fn text(language: Language, key: Key) -> &'static str {
             "无法解码图片，文件可能已损坏",
             "Cannot decode image. File may be damaged.",
         ),
+        Key::Undo => ("撤销", "Undo"),
+        Key::Redo => ("重做", "Redo"),
+        Key::Unsaved => ("是否保存对当前图片的更改？", "Save changes to this image?"),
+        Key::Save => ("保存", "Save"),
+        Key::Discard => ("放弃", "Discard"),
+        Key::Cancel => ("取消", "Cancel"),
+        Key::Cancelled => ("已取消", "Cancelled"),
+        Key::Busy => ("正在处理...", "Processing..."),
+        Key::EditFailed => ("操作失败", "Operation failed"),
         Key::ScanError => ("无法读取同目录的其他图片", "Cannot list neighboring images"),
     };
     match language {

@@ -354,3 +354,239 @@ fn escape_first_exits_fullscreen_then_dismisses_only_an_image_error() {
     assert_eq!(app.viewer.error, Some(Key::NoImages));
     eframe::App::on_exit(&mut app);
 }
+
+use document::{DocumentCommand, DocumentState};
+use viewrs_annotate::{AnnotateCommand, AnnotationKind};
+use viewrs_core::{
+    CancelToken, Command, CommandStack, ImagePoint, ImageSize, PixelRect, RgbaBuffer,
+};
+use worker::{EditRequest, Job};
+
+fn annotated_state() -> DocumentState {
+    let mut state = DocumentState {
+        pixels: RgbaBuffer::new(
+            ImageSize {
+                width: 3,
+                height: 1,
+            },
+            (0..12).collect(),
+        )
+        .unwrap(),
+        annotations: Default::default(),
+    };
+    state
+        .annotations
+        .add(
+            AnnotationKind::Callout {
+                center: ImagePoint { x: 2.5, y: 0.5 },
+                radius: 0.1,
+                number: 1,
+            },
+            Default::default(),
+        )
+        .unwrap();
+    state
+}
+
+#[test]
+fn geometry_transitions_are_atomic_and_saved_revision_tracks_both_layers() {
+    let mut state = annotated_state();
+    let original = state.pixels.clone();
+    let previous = state.annotations.clone();
+    let mut command = EditRequest::Crop(PixelRect {
+        x: 1,
+        y: 0,
+        width: 2,
+        height: 1,
+    })
+    .prepare(&state, &CancelToken::new())
+    .unwrap();
+    let wrong = RgbaBuffer::new_filled(
+        ImageSize {
+            width: 1,
+            height: 1,
+        },
+        [0; 4],
+    )
+    .unwrap();
+    state.pixels = wrong.clone();
+    assert!(command.apply(&mut state).is_err());
+    assert_eq!(state.annotations, previous);
+    assert_eq!(state.pixels, wrong);
+    state.pixels = original.clone();
+    let mut history = CommandStack::default();
+    history.execute(command, &mut state).unwrap();
+    assert!(history.is_dirty());
+    assert_eq!(history.undo_len(), 1);
+    assert!(history.current_bytes() > original.byte_size());
+    assert_eq!(state.pixels.as_bytes(), &original.as_bytes()[4..]);
+    let moved = state.annotations.clone();
+    assert_ne!(moved, previous);
+    history.mark_saved();
+    let cropped = std::mem::replace(&mut state.pixels, wrong.clone());
+    assert!(history.undo(&mut state).is_err());
+    assert_eq!(state.pixels, wrong);
+    assert_eq!(state.annotations, moved);
+    assert!(!history.is_dirty());
+    state.pixels = cropped.clone();
+    assert!(history.undo(&mut state).unwrap());
+    assert!(history.is_dirty());
+    assert_eq!(state.annotations, previous);
+    assert_eq!(state.pixels, original);
+    assert!(history.redo(&mut state).unwrap());
+    assert!(!history.is_dirty());
+    assert_eq!(state.annotations, moved);
+    assert_eq!(state.pixels, cropped);
+
+    for width in [2.0, 3.0] {
+        let mut item = state.annotations.annotations()[0].clone();
+        item.style.stroke_width = width;
+        history
+            .execute(
+                DocumentCommand::Annotate(AnnotateCommand::update(item, Some(1))),
+                &mut state,
+            )
+            .unwrap();
+    }
+    assert_eq!(history.undo_len(), 2);
+    assert!(history.undo(&mut state).unwrap());
+    assert!(!history.is_dirty());
+    assert_eq!(state.annotations, moved);
+}
+
+fn settle_job(ctx: &egui::Context, app: &mut Viewrs) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.busy() {
+        frame(ctx, app, None, false);
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+}
+
+fn edited_app(ctx: &egui::Context, album: &Album) -> Viewrs {
+    let mut app = loaded_app(ctx, album);
+    let image = app.viewer.current_image.as_mut().unwrap();
+    assert!(image.session.working.is_none());
+    image
+        .session
+        .start(
+            ctx,
+            Job::Edit(EditRequest::Flip(viewrs_edit::FlipAxis::Horizontal)),
+        )
+        .unwrap();
+    settle_job(ctx, &mut app);
+    assert!(app.dirty());
+    assert!(app.last_title.starts_with('*'));
+    app
+}
+
+#[test]
+fn keyboard_history_round_trip_and_pending_navigation() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    let ctrl = egui::Modifiers::CTRL;
+    for (key, mods, dirty) in [
+        (InputKey::Z, ctrl, false),
+        (InputKey::Y, ctrl, true),
+        (InputKey::Z, ctrl, false),
+        (InputKey::Z, ctrl | egui::Modifiers::SHIFT, true),
+    ] {
+        let input = egui::RawInput {
+            events: vec![
+                press(key, mods),
+                egui::Event::Key {
+                    key,
+                    modifiers: mods,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                },
+            ],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.show(ui));
+        output.textures_delta.clear();
+        settle_job(&ctx, &mut app);
+        assert_eq!(app.dirty(), dirty);
+    }
+    frame(&ctx, &mut app, Some(InputKey::Home), false);
+    assert!(app.pending.is_none());
+    frame(&ctx, &mut app, Some(InputKey::PageDown), false);
+    assert!(matches!(
+        app.pending,
+        Some(PendingAction::Navigate(InputKey::PageDown))
+    ));
+    assert!(!app.viewer.loading());
+    assert!(!app.editable());
+    frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    assert!(app.pending.is_none());
+    assert!(app.dirty());
+    app.request(&ctx, PendingAction::Open(vec![album.0.join("missing")]));
+    assert!(matches!(app.pending, Some(PendingAction::Open(_))));
+    app.discard_pending(&ctx);
+    assert!(!app.editable());
+    let session = app.session().unwrap();
+    assert!(session.working.is_none());
+    assert_eq!(session.texture.id(), session.original.id());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.viewer.loading() {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    assert_eq!(app.viewer.error, Some(Key::Missing));
+    assert!(!app.dirty());
+    assert!(app.editable());
+}
+
+#[test]
+fn dirty_close_is_vetoed_and_resumes_only_after_discard() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let mut mock = eframe::Frame::_new_kittest();
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .minimized = Some(true);
+    let logic = ctx.run_logic(&input, |ctx| eframe::App::logic(&mut app, ctx, &mut mock));
+    let commands = &logic.viewport_commands[&egui::ViewportId::ROOT];
+    assert!(commands.contains(&ViewportCommand::CancelClose));
+    assert!(commands.contains(&ViewportCommand::Minimized(false)));
+    assert!(matches!(app.pending, Some(PendingAction::Close)));
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .minimized = Some(false);
+    let mut output = ctx.run_ui(input, |ui| {
+        eframe::App::logic(&mut app, ui.ctx(), &mut mock);
+        app.show(ui);
+    });
+    output.textures_delta.clear();
+    assert!(
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|command| matches!(command, ViewportCommand::CancelClose))
+    );
+    assert!(matches!(app.pending, Some(PendingAction::Close)));
+    assert!(app.dirty());
+    let mut output = ctx.run_ui(Default::default(), |ui| app.discard_pending(ui.ctx()));
+    output.textures_delta.clear();
+    assert!(
+        output.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .iter()
+            .any(|command| matches!(command, ViewportCommand::Close))
+    );
+    assert!(!app.dirty());
+}

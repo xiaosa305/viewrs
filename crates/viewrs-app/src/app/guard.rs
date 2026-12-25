@@ -1,0 +1,74 @@
+use super::{InputKey, Key, PathBuf, ViewportCommand, Viewrs, egui, text};
+
+pub(super) enum PendingAction {
+    Open(Vec<PathBuf>),
+    Navigate(InputKey),
+    Close,
+}
+
+impl Viewrs {
+    pub(super) fn request(&mut self, ctx: &egui::Context, action: PendingAction) {
+        if self.pending.is_some() {
+            return;
+        }
+        if let PendingAction::Navigate(key) = action
+            && self.viewer.navigation_target(key).is_none()
+        {
+            return;
+        }
+        if let Some(session) = self.session() {
+            session.worker.cancel();
+        }
+        self.pending = Some(action);
+        self.resume_pending(ctx);
+    }
+
+    pub(super) fn resume_pending(&mut self, ctx: &egui::Context) {
+        if self.busy() || self.dirty() {
+            return;
+        }
+        match self.pending.take() {
+            Some(PendingAction::Open(paths)) => self.viewer.open(paths),
+            Some(PendingAction::Navigate(key)) => self.viewer.navigate(key),
+            Some(PendingAction::Close) => ctx.send_viewport_cmd(ViewportCommand::Close),
+            None => {}
+        }
+    }
+
+    pub(super) fn discard_pending(&mut self, ctx: &egui::Context) {
+        if let Some(image) = &mut self.viewer.current_image {
+            image.session.discard();
+            self.canvas.view = None;
+        }
+        self.resume_pending(ctx);
+    }
+
+    pub(super) fn unsaved_dialog(&mut self, ctx: &egui::Context) {
+        if self.pending.is_none() || self.busy() {
+            return;
+        }
+        let language = self.config.language;
+        let label = |key| text(language, key);
+        let response = egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
+            ui.heading(label(Key::Unsaved));
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(label(Key::Save)).clicked() {
+                    self.save_requested = true;
+                }
+                if ui.button(label(Key::Discard)).clicked() {
+                    self.discard_pending(ctx);
+                }
+                if ui.button(label(Key::Cancel)).clicked() {
+                    self.pending = None;
+                }
+            });
+        });
+        if response.should_close() {
+            self.pending = None;
+        }
+        if self.pending.is_none() {
+            self.save_requested = false;
+            ctx.request_repaint();
+        }
+    }
+}

@@ -1,6 +1,11 @@
-use std::sync::Arc;
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use eframe::egui::{FontData, FontDefinitions, FontFamily};
+use viewrs_core::RgbaBuffer;
 
 #[cfg(not(windows))]
 mod stub;
@@ -14,6 +19,8 @@ pub use windows::System;
 
 pub trait Platform {
     fn chinese_font(labels: &[&str]) -> Option<FontData>;
+    fn pick_save_path(suggested: &Path, extension: &str) -> Option<PathBuf>;
+    fn copy_rgba_to_clipboard(pixels: &RgbaBuffer) -> io::Result<()>;
 }
 
 const FONT_NAME: &str = "viewrs-cjk";
