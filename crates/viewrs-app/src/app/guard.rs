@@ -22,6 +22,10 @@ impl Viewrs {
         {
             return;
         }
+        if self.color.open {
+            self.leave_color(ctx, super::color::AfterColor::Guard(action));
+            return;
+        }
         self.cancel_snapshot();
         self.commit_text(ctx);
         self.annotation.cancel_drag();

@@ -31,6 +31,7 @@ pub(super) enum EditRequest {
     Resize(ImageSize, ResampleFilter),
     Mosaic(PixelRegion, u32),
     Blur(PixelRegion, u32),
+    Color(super::color::Adjustment),
 }
 
 impl EditRequest {
@@ -65,6 +66,11 @@ impl EditRequest {
                 EditCommand::resize(source, to, filter, cancel).map_err(|_| Key::EditFailed)?,
                 GeometryTransform::Resize { from: size, to },
             ),
+            Self::Color(adjustment) => {
+                return adjustment
+                    .command(source, cancel)
+                    .map(DocumentCommand::Edit);
+            }
             Self::Mosaic(region, block) => {
                 return EditCommand::mosaic(source, &region, block, cancel)
                     .map(DocumentCommand::Edit)
@@ -355,6 +361,9 @@ mod tests {
         }
         fn pick_save_path(_: &Path, _: &str) -> Option<PathBuf> {
             None
+        }
+        fn copy_text_to_clipboard(_text: &str) -> io::Result<()> {
+            Ok(())
         }
         fn copy_rgba_to_clipboard(pixels: &RgbaBuffer) -> io::Result<()> {
             assert!(!pixels.as_bytes().is_empty());

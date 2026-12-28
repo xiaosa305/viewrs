@@ -7,6 +7,7 @@ use super::{EditRequest, EditSession, Key, PixelTools, Viewrs, egui, text};
 pub(super) enum SnapshotAction {
     Edit(EditRequest),
     Annotate,
+    Color,
     Tools(PixelTools),
     Copy,
     Export,
@@ -100,10 +101,35 @@ impl Playback {
     }
 }
 
+impl super::viewer::LoadedImage {
+    pub fn playing(&self) -> bool {
+        self.session.source.animated() && !self.frozen && !self.playback.paused
+    }
+}
+
 impl Viewrs {
+    pub(super) fn toggle_picker(&mut self, ctx: &egui::Context) {
+        if self.color.open {
+            self.leave_color(ctx, super::color::AfterColor::Picker);
+            return;
+        }
+        let enable = !self.inspector.picking;
+        self.set_annotating(ctx, false);
+        self.inspector.picking = enable;
+        if enable
+            && let Some(image) = &mut self.viewer.current_image
+            && image.session.source.animated()
+        {
+            self.viewer.raster.cancel();
+            image.playback.align_to_display(image.session.source.frame);
+            image.playback.paused = true;
+        }
+    }
+
     pub(super) fn playback_bar(&mut self, ui: &mut egui::Ui) {
         let language = self.language();
-        let enabled = self.editable() && !self.annotating && !self.pixel.active();
+        let enabled =
+            self.editable() && !self.annotating && !self.pixel.active() && !self.inspector.picking;
         let Some(image) = self.viewer.current_image.as_mut() else {
             return;
         };
@@ -175,7 +201,8 @@ impl Viewrs {
     }
 
     pub(super) fn update_media(&mut self, ctx: &egui::Context) {
-        let editing = self.annotating || self.pixel.active() || self.pixel.modal();
+        let editing =
+            self.annotating || self.pixel.active() || self.pixel.modal() || self.color.open;
         if editing {
             self.freeze_media();
         }
@@ -312,6 +339,7 @@ impl Viewrs {
         match self.snapshot_action.take() {
             Some(SnapshotAction::Edit(request)) => self.edit(ctx, request),
             Some(SnapshotAction::Annotate) => self.set_annotating(ctx, true),
+            Some(SnapshotAction::Color) => self.begin_color(ctx),
             Some(SnapshotAction::Copy) => self.copy_image(ctx),
             Some(SnapshotAction::Export) => self.open_export(ctx),
             Some(SnapshotAction::Tools(tools)) => {

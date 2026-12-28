@@ -10,7 +10,7 @@ use super::worker::{Job, JobOutput, Worker};
 use crate::i18n::Key;
 
 pub(super) struct DocumentState {
-    pub pixels: RgbaBuffer,
+    pub pixels: Arc<RgbaBuffer>,
     pub annotations: AnnotationDocument,
     pub cancel: CancelToken,
 }
@@ -50,12 +50,12 @@ impl DocumentCommand {
                 .map_err(|_| Key::EditFailed)
             };
         match self {
-            Self::Edit(edit) => run_edit(edit, &mut state.pixels),
+            Self::Edit(edit) => run_edit(edit, Arc::make_mut(&mut state.pixels)),
             Self::Annotate(annotate) => run_annotation(annotate, &mut state.annotations, apply),
             Self::GeometryAndAnnotate { edit, annotate } => {
                 // 几何命令只使用 replace_all。先交换标注快照，像素失败时反向交换无需再次分配。
                 run_annotation(annotate, &mut state.annotations, apply)?;
-                if let Err(error) = run_edit(edit, &mut state.pixels) {
+                if let Err(error) = run_edit(edit, Arc::make_mut(&mut state.pixels)) {
                     run_annotation(annotate, &mut state.annotations, !apply)?;
                     return Err(error);
                 }
@@ -103,7 +103,7 @@ impl WorkingDocument {
     pub fn new(source: &RgbaBuffer) -> Self {
         Self {
             state: DocumentState {
-                pixels: source.clone(),
+                pixels: Arc::new(source.clone()),
                 annotations: AnnotationDocument::default(),
                 cancel: CancelToken::new(),
             },
@@ -179,6 +179,29 @@ impl Snapshot {
     }
 }
 
+#[derive(Clone)]
+pub(super) enum CommittedPixels {
+    Source(Arc<Snapshot>),
+    Edited(Arc<RgbaBuffer>),
+}
+
+impl CommittedPixels {
+    pub fn pixels(&self) -> Result<&RgbaBuffer, Key> {
+        match self {
+            Self::Source(source) => source.as_rgba_buffer(),
+            Self::Edited(pixels) => Ok(pixels),
+        }
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Source(a), Self::Source(b)) => Arc::ptr_eq(a, b),
+            (Self::Edited(a), Self::Edited(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
 pub(super) struct EditSession {
     pub source: Arc<Snapshot>,
     pub size: ImageSize,
@@ -203,6 +226,13 @@ impl EditSession {
             worker: Worker::default(),
             dirty_before_job: false,
             preview: None,
+        }
+    }
+
+    pub fn committed(&self) -> CommittedPixels {
+        match &self.working {
+            Some(work) => CommittedPixels::Edited(work.state.pixels.clone()),
+            None => CommittedPixels::Source(self.source.clone()),
         }
     }
 

@@ -11,6 +11,11 @@ impl Viewrs {
     }
 
     pub(super) fn set_annotating(&mut self, ctx: &egui::Context, enabled: bool) {
+        if self.color.open {
+            self.leave_color(ctx, super::color::AfterColor::Annotation(enabled));
+            return;
+        }
+        self.inspector.picking = false;
         if enabled && self.needs_snapshot(ctx) {
             self.defer_snapshot(ctx, super::media::SnapshotAction::Annotate);
             return;

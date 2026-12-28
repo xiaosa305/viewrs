@@ -372,7 +372,8 @@ fn annotated_state() -> DocumentState {
             },
             (0..12).collect(),
         )
-        .unwrap(),
+        .unwrap()
+        .into(),
         annotations: Default::default(),
     };
     state
@@ -402,14 +403,16 @@ fn geometry_transitions_are_atomic_and_saved_revision_tracks_both_layers() {
     })
     .prepare(&state, &CancelToken::new())
     .unwrap();
-    let wrong = RgbaBuffer::new_filled(
-        ImageSize {
-            width: 1,
-            height: 1,
-        },
-        [0; 4],
-    )
-    .unwrap();
+    let wrong = std::sync::Arc::new(
+        RgbaBuffer::new_filled(
+            ImageSize {
+                width: 1,
+                height: 1,
+            },
+            [0; 4],
+        )
+        .unwrap(),
+    );
     state.pixels = wrong.clone();
     assert!(command.apply(&mut state).is_err());
     assert_eq!(state.annotations, previous);
@@ -661,7 +664,8 @@ fn local_edits_support_brush_and_rectangle_and_leave_annotations_unchanged() {
         },
         vec![0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255],
     )
-    .unwrap();
+    .unwrap()
+    .into();
     let original = state.pixels.clone();
     let annotations = state.annotations.clone();
     for region in [
@@ -1218,7 +1222,7 @@ fn edit_annotate_copy_and_save_as_round_trip_preserves_the_open_source_and_histo
         viewrs_codec::decode_path(&path, &Default::default(), &CancelToken::new()).unwrap();
     let work = app.session().unwrap().working.as_ref().unwrap();
     assert_eq!(decoded.size(), work.state.pixels.size());
-    assert_ne!(decoded.as_rgba_buffer(), &work.state.pixels);
+    assert_ne!(decoded.as_rgba_buffer(), work.state.pixels.as_ref());
     let expected = viewrs_annotate::composite_annotations(
         &work.state.pixels,
         &work.state.annotations,
@@ -1334,7 +1338,7 @@ fn confirmed_overwrite_keeps_opening_reference_and_reversible_working_document()
     assert_ne!(saved.as_rgba_buffer(), &pixels);
     assert_eq!(
         saved.as_rgba_buffer(),
-        &session.working.as_ref().unwrap().state.pixels
+        session.working.as_ref().unwrap().state.pixels.as_ref()
     );
     app.history(&ctx, false);
     settle_job(&ctx, &mut app);
@@ -1346,8 +1350,9 @@ fn confirmed_overwrite_keeps_opening_reference_and_reversible_working_document()
             .as_ref()
             .unwrap()
             .state
-            .pixels,
-        pixels
+            .pixels
+            .as_ref(),
+        &pixels
     );
 }
 
@@ -1698,4 +1703,125 @@ fn settings_capture_uses_escape_before_closing_and_binds_without_firing_global_a
     assert!(!app.viewer.loading());
     frame(&ctx, &mut app, Some(InputKey::Escape), false);
     assert!(!app.settings.open);
+}
+
+#[test]
+fn preview_is_transient_and_apply_and_undo_preserve_committed_snapshots() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    let source = app.session().unwrap().committed();
+    click_tool(&ctx, &mut app, Key::ColorTools);
+    click_tool(&ctx, &mut app, Key::Cool);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.canvas.color_preview.is_none() {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    assert!(!app.dirty());
+    assert!(source.same(&app.session().unwrap().committed()));
+    frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    assert!(app.canvas.color_preview.is_none() && !app.color.open);
+    app.begin_color(&ctx);
+    app.apply_color(&ctx);
+    assert!(!app.busy() && !app.dirty());
+    app.begin_color(&ctx);
+    app.color.adjustment.sliders.exposure = -1.;
+    app.apply_color(&ctx);
+    settle_job(&ctx, &mut app);
+    let edited = app.session().unwrap().committed();
+    assert!(app.dirty() && app.last_title.starts_with('*'));
+    assert_eq!(edited.pixels().unwrap().as_bytes(), &[128, 128, 128, 255]);
+    app.history(&ctx, false);
+    settle_job(&ctx, &mut app);
+    assert!(!app.dirty());
+    assert_eq!(
+        app.session().unwrap().committed().pixels().unwrap(),
+        source.pixels().unwrap()
+    );
+    assert_eq!(edited.pixels().unwrap().as_bytes(), &[128, 128, 128, 255]);
+    app.history(&ctx, true);
+    settle_job(&ctx, &mut app);
+    assert_eq!(
+        app.session().unwrap().committed().pixels().unwrap(),
+        edited.pixels().unwrap()
+    );
+}
+
+#[test]
+fn applying_preset_before_navigation_still_requires_unsaved_decision() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    app.begin_color(&ctx);
+    app.color.adjustment.sliders.brightness = -10.;
+    click_tool(&ctx, &mut app, Key::Sepia);
+    assert!(app.color.adjustment.sliders.is_identity());
+    app.request(&ctx, PendingAction::Select(1));
+    assert!(app.color.modal() && app.pending.is_none());
+    assert!(!app.viewer.loading());
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Apply);
+    settle_job(&ctx, &mut app);
+    assert!(!app.color.open && app.dirty());
+    assert!(matches!(app.pending, Some(PendingAction::Select(1))));
+    assert_eq!(app.viewer.directory().unwrap().current_index(), Some(0));
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .history
+            .undo_len(),
+        1
+    );
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .committed()
+            .pixels()
+            .unwrap()
+            .as_bytes(),
+        &[255, 255, 239, 255]
+    );
+}
+
+#[test]
+fn color_guard_protects_copy_export_mode_changes_and_minimized_close() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    app.begin_color(&ctx);
+    app.color.adjustment.sliders.sharpen = 20.;
+    app.copy_image(&ctx);
+    assert!(app.color.modal() && !app.busy());
+    frame(&ctx, &mut app, None, false);
+    frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    assert!(app.color.open && !app.color.modal());
+    app.open_export(&ctx);
+    assert!(app.color.modal() && app.export.is_none());
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Discard);
+    assert!(app.export.is_some() && !app.color.open);
+    app.export = None;
+    app.begin_color(&ctx);
+    app.color.adjustment.sliders.tint = 20.;
+    app.set_annotating(&ctx, true);
+    assert!(app.color.modal() && !app.annotating);
+    app.color.pending = None;
+    let mut input = egui::RawInput::default();
+    let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+    viewport.minimized = Some(true);
+    viewport.events.push(egui::ViewportEvent::Close);
+    let mut mock = eframe::Frame::_new_kittest();
+    let logic = ctx.run_logic(&input, |ctx| eframe::App::logic(&mut app, ctx, &mut mock));
+    assert!(
+        logic.viewport_commands[&egui::ViewportId::ROOT].contains(&ViewportCommand::CancelClose)
+    );
+    assert!(matches!(
+        app.color.pending,
+        Some(color::AfterColor::Guard(PendingAction::Close))
+    ));
+    assert!(app.pending.is_none());
 }

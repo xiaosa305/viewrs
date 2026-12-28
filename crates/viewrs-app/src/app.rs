@@ -1,10 +1,12 @@
 mod annotation;
 mod annotation_host;
 mod canvas;
+mod color;
 mod document;
 mod export;
 mod filmstrip;
 mod guard;
+mod inspector;
 mod media;
 mod output;
 pub(crate) mod persistence;
@@ -41,6 +43,8 @@ pub struct Viewrs {
     viewer: Viewer,
     canvas: Canvas,
     pixel: PixelTools,
+    color: color::ColorTool,
+    inspector: inspector::Inspector,
     annotation: AnnotationTools,
     annotating: bool,
     canvas_rect: egui::Rect,
@@ -90,6 +94,8 @@ impl Viewrs {
             viewer: Viewer::new(ctx, max_dimension)?,
             canvas: Canvas::default(),
             pixel: PixelTools::default(),
+            color: Default::default(),
+            inspector: Default::default(),
             annotation: AnnotationTools::default(),
             annotating: false,
             canvas_rect: egui::Rect::NOTHING,
@@ -128,6 +134,7 @@ impl Viewrs {
     fn editable(&self) -> bool {
         self.pending.is_none()
             && !self.settings.open
+            && !self.color.modal()
             && self.snapshot_action.is_none()
             && self.export.is_none()
             && !self.pixel.modal()
@@ -163,6 +170,12 @@ impl Viewrs {
     }
 
     fn history(&mut self, ctx: &egui::Context, redo: bool) {
+        if self.color.open {
+            if !self.busy() {
+                self.leave_color(ctx, color::AfterColor::History(redo));
+            }
+            return;
+        }
         self.commit_text(ctx);
         self.annotation.cancel_drag();
         if self.editable()
@@ -268,6 +281,8 @@ impl Viewrs {
                     self.annotate(ctx, command);
                 }
             }
+            Escape if self.color.open && !self.busy() => self.cancel_color(),
+            Escape if self.inspector.picking => self.inspector.picking = false,
             Escape if self.snapshot_action.is_some() => self.cancel_snapshot(),
             Escape if self.busy() => {
                 if let Some(session) = self.session() {
@@ -303,12 +318,31 @@ impl Viewrs {
                     ui.add_enabled_ui(self.editable(), |ui| {
                         for (mode, key) in [(false, Key::EditTools), (true, Key::AnnotationTools)] {
                             if ui
-                                .selectable_label(self.annotating == mode, label(key))
+                                .selectable_label(
+                                    !self.color.open
+                                        && !self.inspector.picking
+                                        && self.annotating == mode,
+                                    label(key),
+                                )
                                 .clicked()
-                                && self.annotating != mode
+                                && (self.annotating != mode
+                                    || self.color.open
+                                    || self.inspector.picking)
                             {
                                 self.set_annotating(ui.ctx(), mode);
                             }
+                        }
+                        if ui
+                            .selectable_label(self.color.open, label(Key::ColorTools))
+                            .clicked()
+                        {
+                            self.begin_color(ui.ctx());
+                        }
+                        if ui
+                            .selectable_label(self.inspector.picking, label(Key::Picker))
+                            .clicked()
+                        {
+                            self.toggle_picker(ui.ctx());
                         }
                     });
                     ui.separator();
@@ -392,7 +426,9 @@ impl Viewrs {
                 }
                 if ui
                     .add_enabled(
-                        self.config_ready() && self.snapshot_action.is_none(),
+                        self.config_ready()
+                            && self.snapshot_action.is_none()
+                            && !self.color.applying,
                         egui::Button::new(label(Key::Settings)),
                     )
                     .clicked()
@@ -406,11 +442,21 @@ impl Viewrs {
                 {
                     ui.toggle_value(&mut self.filmstrip.expanded, label(Key::Filmstrip));
                 }
+                if loaded {
+                    ui.toggle_value(&mut self.inspector.open, label(Key::Inspector));
+                }
             });
             self.playback_bar(ui);
             if let Some(size) = self.session().map(|session| session.size) {
                 let ready = self.editable();
                 ui.add_enabled_ui(ready, |ui| {
+                    if self.color.open {
+                        self.color_bar(ui);
+                        return;
+                    }
+                    if self.inspector.picking {
+                        return;
+                    }
                     if self.annotating {
                         self.annotation_bar(ui);
                         return;
@@ -530,6 +576,16 @@ impl Viewrs {
                 self.notice = None;
             }
             self.poll_job(&ctx);
+            self.poll_color(&ctx);
+            if let Some(result) = self.inspector.poll_copy() {
+                match result {
+                    Ok(()) => {
+                        self.viewer.error = None;
+                        self.success(&ctx, Key::Copied);
+                    }
+                    Err(error) => self.viewer.error = Some(error),
+                }
+            }
             if was_editing && (self.close_after_text || !self.paths.is_empty() || ctx.input(|input| {
                 !input.raw.dropped_files.is_empty() || input.events.iter().any(|event|matches!(
                     event,egui::Event::PointerButton{pressed:true,button:egui::PointerButton::Primary,pos,..} if !self.canvas_rect.contains(*pos)
@@ -546,6 +602,7 @@ impl Viewrs {
             ctx.input(|input| {
                 if self.pending.is_none()
                     && !self.settings.open
+                    && !self.color.modal()
                     && !was_exporting
                     && self.export.is_none()
                     && !self.pixel.modal()
@@ -567,6 +624,7 @@ impl Viewrs {
         let mut action = None;
         let popup = egui::Popup::is_any_open(&ctx);
         let shortcuts = !self.settings.open
+            && !self.color.modal()
             && !ctx.egui_wants_keyboard_input()
             && !was_editing
             && !was_exporting
@@ -597,18 +655,21 @@ impl Viewrs {
                     .collect::<Vec<_>>()
             });
             for (key, repeat, modifiers) in keys {
-                if self.pending.is_some() || self.export.is_some() {
+                if self.pending.is_some() || self.export.is_some() || self.color.modal() {
                     break;
                 }
                 self.key(&ctx, key, repeat, modifiers, &mut action);
             }
         }
         if self.viewer.poll(&ctx) {
+            self.inspector.picking = false;
+            self.cancel_color();
             self.reset_annotation();
             self.pixel = PixelTools::default();
             self.canvas.view = None;
         }
         if self.settings.open
+            || self.color.modal()
             || self.pending.is_some()
             || was_exporting
             || self.export.is_some()
@@ -633,11 +694,24 @@ impl Viewrs {
             self.request(&ctx, PendingAction::Select(index));
         }
         self.update_media(&ctx);
+        let source = self
+            .viewer
+            .current_image
+            .as_ref()
+            .filter(|image| !self.busy() && !self.viewer.loading() && !image.playing())
+            .map(|image| image.session.committed());
+        let playing = self
+            .viewer
+            .current_image
+            .as_ref()
+            .is_some_and(viewer::LoadedImage::playing);
+        self.inspector.show(ui, language, source, playing);
         self.sync_title(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 if self.settings.open
+                    || self.color.modal()
                     || popup
                     || egui::Popup::is_any_open(&ctx)
                     || self.pixel.modal()
@@ -647,21 +721,38 @@ impl Viewrs {
                     ui.disable();
                 }
                 let percent = self.canvas.percent();
-                let (canvas, navigate) = self.canvas.paint(
+                let (response, navigate) = self.canvas.paint(
                     ui,
                     self.viewer
                         .current_image
                         .as_ref()
                         .map(|image| &image.session),
                     action,
-                    !self.pixel.active() && !self.annotating,
+                    !self.pixel.active() && !self.annotating && !self.inspector.picking,
                     self.comparing,
                     shortcuts.then_some(self.config.input.wheel),
                 );
                 if let Some(key) = navigate {
                     self.request(&ctx, PendingAction::Navigate(key));
                 }
+                let canvas = response.rect;
                 self.canvas_rect = canvas;
+                if self.inspector.picking
+                    && !self.comparing
+                    && self.editable()
+                    && ui.is_enabled()
+                    && let Some(view) = &self.canvas.view
+                    && let Some(image) = &self.viewer.current_image
+                {
+                    self.inspector.pick(
+                        ui,
+                        &response,
+                        &view.transform,
+                        image.session.committed(),
+                        image.session.size,
+                        language,
+                    );
+                }
                 if self.comparing {
                     self.annotation.cancel_drag();
                 } else {
@@ -711,7 +802,9 @@ impl Viewrs {
         {
             self.edit(&ctx, request);
         }
-        if self.settings.open {
+        if self.color.modal() {
+            self.color_dialog(&ctx);
+        } else if self.settings.open {
             self.settings_dialog(&ctx);
         } else if self.export.is_some() {
             self.export_dialog(&ctx);
@@ -730,7 +823,12 @@ impl eframe::App for Viewrs {
         if !ctx.input(|input| input.viewport().close_requested()) {
             return;
         }
-        if self.annotation.editing() || self.dirty() || self.busy() || self.pending.is_some() {
+        if self.annotation.editing()
+            || self.dirty()
+            || self.busy()
+            || self.pending.is_some()
+            || (self.color.open && self.color.adjustment.changed())
+        {
             self.settings = Default::default();
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if ctx.input(|input| input.viewport().minimized == Some(true)) {

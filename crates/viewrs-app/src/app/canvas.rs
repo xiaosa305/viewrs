@@ -255,6 +255,7 @@ pub(super) struct Canvas {
     pub background: Background,
     pub view: Option<View>,
     checker: Option<egui::TextureHandle>,
+    pub color_preview: Option<egui::TextureHandle>,
 }
 
 impl Canvas {
@@ -289,7 +290,7 @@ impl Canvas {
         pan: bool,
         compare: bool,
         wheel: Option<WheelBehavior>,
-    ) -> (Rect, Option<egui::Key>) {
+    ) -> (egui::Response, Option<egui::Key>) {
         let mut navigate = None;
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
@@ -301,7 +302,7 @@ impl Canvas {
         };
         painter.rect_filled(canvas, 0, fill);
         let Some(image) = image.filter(|_| canvas.is_positive()) else {
-            return (canvas, None);
+            return (response, None);
         };
         let viewport = ViewportSize {
             width: canvas.width().into(),
@@ -312,7 +313,7 @@ impl Canvas {
             self.view = View::fit(image.size, viewport, ppp);
         }
         let Some(view) = &mut self.view else {
-            return (canvas, None);
+            return (response, None);
         };
         view.resize(image.size, viewport, ppp);
         let (size, texture, transform) = if compare {
@@ -326,14 +327,18 @@ impl Canvas {
                 view.transform
             } else {
                 let Some(original) = View::fit(size, viewport, ppp) else {
-                    return (canvas, None);
+                    return (response, None);
                 };
                 original.transform
             };
             (size, &image.original, transform)
         } else {
             navigate = view.interact(&response, image.size, action, pan, wheel);
-            (image.size, &image.texture, view.transform)
+            (
+                image.size,
+                self.color_preview.as_ref().unwrap_or(&image.texture),
+                view.transform,
+            )
         };
         if let Some(bounds) = transform.image_bounds_in_screen(size) {
             let absolute = |p: ScreenPoint| canvas.min + egui::vec2(p.x as f32, p.y as f32);
@@ -362,7 +367,7 @@ impl Canvas {
                 Color32::WHITE,
             );
         }
-        (canvas, navigate)
+        (response, navigate)
     }
 
     pub fn percent(&self) -> Option<f64> {

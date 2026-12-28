@@ -11,6 +11,10 @@ impl Viewrs {
         if self.busy() || self.viewer.loading() || self.export.is_some() || self.pixel.modal() {
             return;
         }
+        if self.color.open {
+            self.leave_color(ctx, super::color::AfterColor::Export);
+            return;
+        }
         if self.snapshot_action.is_some() {
             return;
         }
@@ -33,6 +37,10 @@ impl Viewrs {
 
     pub(super) fn copy_image(&mut self, ctx: &egui::Context) {
         if !self.editable() {
+            return;
+        }
+        if self.color.open {
+            self.leave_color(ctx, super::color::AfterColor::Copy);
             return;
         }
         if self.needs_snapshot(ctx) {
@@ -123,6 +131,7 @@ impl Viewrs {
             self.annotating = false;
         }
         self.viewer.error = None;
+        let applied = matches!(result, Ok(JobOutput::Pixels(_)));
         match result {
             Ok(JobOutput::Pixels(pixels)) => {
                 image.committed = true;
@@ -157,11 +166,20 @@ impl Viewrs {
                 self.viewer.error = Some(error);
             }
         }
+        if self.color.applying {
+            if applied {
+                self.finish_color(ctx);
+            } else {
+                self.color.applying = false;
+                self.color.pending = None;
+                self.preview_color(ctx);
+            }
+        }
         self.resume_pending(ctx);
         ctx.request_repaint();
     }
 
-    fn success(&mut self, ctx: &egui::Context, key: Key) {
+    pub(super) fn success(&mut self, ctx: &egui::Context, key: Key) {
         self.notice = Some((key, ctx.input(|input| input.time) + 5.0));
         ctx.request_repaint_after(std::time::Duration::from_secs(5));
     }
