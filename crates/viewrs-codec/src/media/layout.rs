@@ -21,6 +21,7 @@ fn palette(data: &mut &[u8], flags: u8) -> Result<(), DecodeError> {
 // Walk length-delimited blocks so palette, comment and compressed bytes cannot fake a loop tag.
 pub(super) fn gif(
     mut data: &[u8],
+    first_only: bool,
     limits: &DecodeLimits,
     cancel: &CancelToken,
 ) -> Result<(usize, LoopCount), DecodeError> {
@@ -60,6 +61,9 @@ pub(super) fn gif(
                     || u64::from(width) * u64::from(height) > limits.max_alloc_bytes / 4
                 {
                     return Err(DecodeError::LimitExceeded);
+                }
+                if first_only {
+                    return Ok((1, plays));
                 }
                 palette(&mut data, descriptor[8])?;
                 take(&mut data, 1)?; // LZW minimum code size

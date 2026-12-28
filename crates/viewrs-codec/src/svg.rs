@@ -51,6 +51,21 @@ impl VectorImage {
     }
 }
 
+pub(crate) fn thumbnail(
+    bytes: &[u8],
+    max_edge: u32,
+    limits: &DecodeLimits,
+    cancel: &CancelToken,
+) -> Result<RgbaBuffer, DecodeError> {
+    let (tree, size) = parse_tree(source(bytes)?, limits, cancel)?;
+    render(
+        &tree,
+        crate::thumbnail::target_size(size, max_edge),
+        limits,
+        cancel,
+    )
+}
+
 pub(crate) fn decode(
     bytes: &[u8],
     limits: &DecodeLimits,

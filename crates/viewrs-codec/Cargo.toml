@@ -10,6 +10,7 @@ avif-rust.workspace = true
 brotli-decompressor.workspace = true
 image.workspace = true
 jxl-oxide.workspace = true
+kamadak-exif.workspace = true
 resvg.workspace = true
 viewrs-core.workspace = true
 

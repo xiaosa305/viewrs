@@ -50,7 +50,7 @@ fn decode(bytes: &[u8]) -> DecodedImage {
     decode_bytes(bytes, None, &DecodeLimits::default(), &CancelToken::new()).unwrap()
 }
 
-fn encode(image: DynamicImage, format: Format) -> Vec<u8> {
+pub(crate) fn encode(image: DynamicImage, format: Format) -> Vec<u8> {
     let mut cursor = Cursor::new(Vec::new());
     image.write_to(&mut cursor, format).unwrap();
     cursor.into_inner()
@@ -211,7 +211,7 @@ fn tiff(value: u16) -> Vec<u8> {
     bytes
 }
 
-fn tagged(format: Format, value: Option<u16>) -> Vec<u8> {
+pub(crate) fn tagged(format: Format, value: Option<u16>) -> Vec<u8> {
     if format == Format::Tiff {
         return tiff(value.unwrap());
     }

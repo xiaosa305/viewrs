@@ -97,6 +97,30 @@ pub fn decode_media_bytes(
     cancel: &CancelToken,
 ) -> Result<DecodedMedia, DecodeError> {
     let format = detect_format(bytes, hint_format, limits, cancel)?;
+    decode_media(bytes, format, false, limits, cancel)
+}
+
+pub(crate) fn first_frame(
+    bytes: &[u8],
+    format: ImageFormat,
+    limits: &DecodeLimits,
+    cancel: &CancelToken,
+) -> Result<RgbaBuffer, DecodeError> {
+    match decode_media(bytes, format, true, limits, cancel)? {
+        DecodedMedia::Static(image) => Arc::try_unwrap(image)
+            .map(DecodedImage::into_rgba_buffer)
+            .map_err(|_| DecodeError::DecodeFailed("unexpected shared frame".into())),
+        _ => Err(DecodeError::DecodeFailed("missing first frame".into())),
+    }
+}
+
+fn decode_media(
+    bytes: &[u8],
+    format: ImageFormat,
+    first_only: bool,
+    limits: &DecodeLimits,
+    cancel: &CancelToken,
+) -> Result<DecodedMedia, DecodeError> {
     let input = Cursor::new(bytes);
     match format {
         ImageFormat::Svg => {
@@ -104,7 +128,7 @@ pub fn decode_media_bytes(
         }
         ImageFormat::Gif => {
             let mut decoder = GifDecoder::new(input).map_err(decode_error)?;
-            let (count, plays) = layout::gif(bytes, limits, cancel)?;
+            let (count, plays) = layout::gif(bytes, first_only, limits, cancel)?;
             let info = AnimationInfo::read(&mut decoder, format, count, limits, cancel)?;
             info.set_workspace(&mut decoder, limits, 3)?;
             return info.decode(decoder.into_frames(), plays, limits, cancel);
@@ -116,7 +140,11 @@ pub fn decode_media_bytes(
                 let info = AnimationInfo::read(
                     &mut decoder,
                     format,
-                    layout::apng(bytes, cancel)?,
+                    if first_only {
+                        1
+                    } else {
+                        layout::apng(bytes, cancel)?
+                    },
                     limits,
                     cancel,
                 )?;
@@ -132,7 +160,11 @@ pub fn decode_media_bytes(
                 let info = AnimationInfo::read(
                     &mut decoder,
                     format,
-                    layout::webp(bytes, cancel)?,
+                    if first_only {
+                        1
+                    } else {
+                        layout::webp(bytes, cancel)?
+                    },
                     limits,
                     cancel,
                 )?;
@@ -285,4 +317,4 @@ impl AnimationInfo {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -12,7 +12,7 @@ use std::time::SystemTime;
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
-fn gif(size: (u32, u32), repeat: Option<Repeat>, count: usize) -> Vec<u8> {
+pub(crate) fn gif(size: (u32, u32), repeat: Option<Repeat>, count: usize) -> Vec<u8> {
     let mut bytes = Vec::new();
     {
         let mut encoder = GifEncoder::new(&mut bytes);
@@ -53,7 +53,16 @@ fn png_chunk(bytes: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
     bytes.extend((!crc).to_be_bytes());
 }
 
-fn apng((width, height): (u8, u8), plays: u32, exif: &[u8]) -> Vec<u8> {
+fn apng(size: (u8, u8), plays: u32, exif: &[u8]) -> Vec<u8> {
+    make_apng(size, plays, exif, false)
+}
+
+pub(crate) fn make_apng(
+    (width, height): (u8, u8),
+    plays: u32,
+    exif: &[u8],
+    poster: bool,
+) -> Vec<u8> {
     let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
     png_chunk(
         &mut bytes,
@@ -68,14 +77,22 @@ fn apng((width, height): (u8, u8), plays: u32, exif: &[u8]) -> Vec<u8> {
         b"acTL",
         &[2u32.to_be_bytes(), plays.to_be_bytes()].concat(),
     );
-    for (i, color) in [RED, BLUE].into_iter().enumerate() {
+    let mut sequence = 0u8;
+    let colors = poster
+        .then_some([0, 255, 0, 255])
+        .into_iter()
+        .chain([RED, BLUE]);
+    for (i, color) in colors.enumerate() {
         let mut ctl = [0u8; 26];
-        ctl[3] = i as u8;
+        ctl[3] = sequence;
         ctl[7] = width;
         ctl[11] = height;
-        ctl[21] = i as u8 * 4;
+        ctl[21] = if color == BLUE { 4 } else { 0 };
         ctl[23] = 100;
-        png_chunk(&mut bytes, b"fcTL", &ctl);
+        if !poster || i != 0 {
+            png_chunk(&mut bytes, b"fcTL", &ctl);
+            sequence += 1;
+        }
         let mut png = Cursor::new(Vec::new());
         RgbaImage::from_pixel(width.into(), height.into(), Rgba(color))
             .write_to(&mut png, image::ImageFormat::Png)
@@ -84,7 +101,8 @@ fn apng((width, height): (u8, u8), plays: u32, exif: &[u8]) -> Vec<u8> {
         let mut offset = 8;
         let mut payload = Vec::new();
         if i != 0 {
-            payload.extend(2u32.to_be_bytes());
+            payload.extend(u32::from(sequence).to_be_bytes());
+            sequence += 1;
         }
         while offset < png.len() {
             let len = u32::from_be_bytes(png[offset..offset + 4].try_into().unwrap()) as usize;

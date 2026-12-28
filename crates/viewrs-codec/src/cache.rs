@@ -7,6 +7,7 @@ use std::{
 };
 
 use crate::{DecodedImage, DecodedMedia};
+use viewrs_core::RgbaBuffer;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FileStamp {
@@ -33,12 +34,14 @@ pub struct CacheStats {
 enum Cached {
     FirstFrame(Arc<DecodedImage>),
     Media(Arc<DecodedMedia>),
+    Thumbnail(Arc<RgbaBuffer>),
 }
 
 impl Cached {
     fn image(&self) -> Option<Arc<DecodedImage>> {
         match self {
             Self::FirstFrame(image) => Some(image.clone()),
+            Self::Thumbnail(_) => None,
             Self::Media(media) => match media.as_ref() {
                 DecodedMedia::Static(image) => Some(image.clone()),
                 _ => None,
@@ -104,6 +107,30 @@ impl ImageCache {
         Some(media)
     }
 
+    pub(crate) fn get_thumbnail(
+        &mut self,
+        key: &Path,
+        stamp: Option<FileStamp>,
+    ) -> Option<Arc<RgbaBuffer>> {
+        let index = self.lookup(key, stamp?)?;
+        let Cached::Thumbnail(image) = &self.entries[index].image else {
+            return None;
+        };
+        let image = image.clone();
+        self.detach(index);
+        self.append(index);
+        Some(image)
+    }
+
+    pub(crate) fn insert_thumbnail(
+        &mut self,
+        key: PathBuf,
+        stamp: Option<FileStamp>,
+        image: Arc<RgbaBuffer>,
+    ) -> bool {
+        self.insert_entry(key, stamp, Cached::Thumbnail(image))
+    }
+
     fn lookup(&mut self, path: &Path, stamp: FileStamp) -> Option<usize> {
         let index = *self.indices.get(path)?;
         if self.entries[index].stamp != stamp {
@@ -140,6 +167,7 @@ impl ImageCache {
                 .byte_size()
                 .checked_add(image.raw_exif().map_or(0, <[u8]>::len)),
             Cached::Media(media) => media.checked_byte_size(),
+            Cached::Thumbnail(image) => Some(image.byte_size()),
         };
         let Some(bytes) = bytes else {
             return false;
