@@ -8,7 +8,7 @@ use viewrs_codec::{ExportFormat, ExportOptions};
 pub(in crate::app) struct ExportRequest {
     pub path: PathBuf,
     pub options: ExportOptions,
-    pub(super) original: bool,
+    pub(in crate::app) original: bool,
     approved: Option<(PathBuf, ExportFormat)>,
 }
 

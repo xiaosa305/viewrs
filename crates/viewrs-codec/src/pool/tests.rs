@@ -249,3 +249,77 @@ fn concurrent_external_shutdown_waits_for_worker_exit() {
     assert!(matches!(pool.recv(), Some(DecodeEvent::Cancelled { .. })));
     assert!(pool.recv().is_none());
 }
+
+#[test]
+fn media_uses_full_animation_cache_and_separate_events() {
+    let file = Sample::new("gif", &crate::media::tests::gif((3, 2), None, 2));
+    let pool = DecodePool::new(config()).unwrap();
+    let first = pool.submit(file.0.clone(), CancelToken::new());
+    let preload = pool.submit_media(file.0.clone(), CancelToken::new());
+    let Some(MediaDecodeEvent::Ready {
+        request_id,
+        media,
+        from_cache: false,
+        ..
+    }) = pool.recv_media()
+    else {
+        panic!("first-frame cache must not satisfy media requests")
+    };
+    assert_eq!(preload, request_id);
+    assert!(matches!(media.as_ref(), DecodedMedia::Animated(a) if a.frames.len()==2));
+    assert!(
+        matches!(pool.try_recv(), Some(DecodeEvent::Ready {request_id, ..}) if request_id == first)
+    );
+    let id = pool.request_current_media(file.0.clone());
+    let event = pool.recv_media().unwrap();
+    assert_eq!(event.request_id(), id);
+    assert!(
+        matches!(event, MediaDecodeEvent::Ready {media: hit, from_cache:true, ..} if Arc::ptr_eq(&hit, &media))
+    );
+    assert_eq!(pool.cache_stats().current_bytes, media.byte_size());
+}
+
+#[test]
+fn switching_and_cancelling_current_routes_both_queued_and_running_media() {
+    let file = Sample::new("pbm", WHITE);
+    let pool = DecodePool::new(config()).unwrap();
+    let (entered, release) = pause_after_decode(&pool);
+    let running = pool.request_current_media(file.0.clone());
+    entered.recv_timeout(WAIT).unwrap();
+    let queued = pool.request_current_media(file.0.clone());
+    let image = pool.request_current(file.0.clone());
+    assert_eq!(pool.active_request_id(), Some(image));
+    assert!(
+        matches!(pool.try_recv_media(),Some(MediaDecodeEvent::Cancelled {request_id,..}) if request_id==queued)
+    );
+    let latest = pool.request_current_media(file.0.clone());
+    assert!(
+        matches!(pool.try_recv(),Some(DecodeEvent::Cancelled {request_id,..}) if request_id==image)
+    );
+    pool.cancel_current();
+    assert_eq!(pool.active_request_id(), None);
+    release.send(()).unwrap();
+    for id in [running, latest] {
+        assert!(
+            matches!(pool.recv_media(),Some(MediaDecodeEvent::Cancelled {request_id,..}) if request_id==id)
+        );
+    }
+    assert_eq!(pool.cache_stats().entry_count, 0);
+}
+
+#[test]
+fn media_shutdown_wakes_receiver_and_routes_rejections() {
+    let pool = Arc::new(DecodePool::new(config()).unwrap());
+    let reader = pool.clone();
+    let (send, receive) = mpsc::channel();
+    let thread = thread::spawn(move || send.send(reader.recv_media()).unwrap());
+    pool.shutdown();
+    assert!(receive.recv_timeout(WAIT).unwrap().is_none());
+    thread.join().unwrap();
+    let id = pool.submit_media("missing".into(), CancelToken::new());
+    assert!(
+        matches!(pool.recv_media(), Some(MediaDecodeEvent::Failed {request_id,error:DecodeError::PoolShutDown,..}) if request_id==id)
+    );
+    assert!(pool.recv_media().is_none());
+    assert!(pool.recv().is_none());
+}

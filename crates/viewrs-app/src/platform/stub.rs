@@ -19,6 +19,10 @@ impl Platform for System {
         None
     }
 
+    fn copy_text_to_clipboard(_text: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     fn copy_rgba_to_clipboard(_pixels: &RgbaBuffer) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }

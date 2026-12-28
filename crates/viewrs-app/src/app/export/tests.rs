@@ -282,3 +282,14 @@ fn default_english_layout_keeps_formats_together_and_omits_webp_quality() {
         assert!((locate(key).unwrap() - line).abs() < 2.0, "{key:?}");
     }
 }
+
+#[test]
+fn strip_only_ignores_preserve_choice_after_format_changes() {
+    let mut dialog = ExportDialog::new(Path::new("frame.webp"), ImageFormat::WebP);
+    dialog.preserve = true;
+    dialog.strip_only = true;
+    for i in 0..FORMATS.len() {
+        dialog.select_format(i);
+        assert_eq!(dialog.options().exif_policy, ExifPolicy::Strip);
+    }
+}

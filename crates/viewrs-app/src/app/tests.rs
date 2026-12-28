@@ -372,7 +372,8 @@ fn annotated_state() -> DocumentState {
             },
             (0..12).collect(),
         )
-        .unwrap(),
+        .unwrap()
+        .into(),
         annotations: Default::default(),
     };
     state
@@ -402,14 +403,16 @@ fn geometry_transitions_are_atomic_and_saved_revision_tracks_both_layers() {
     })
     .prepare(&state, &CancelToken::new())
     .unwrap();
-    let wrong = RgbaBuffer::new_filled(
-        ImageSize {
-            width: 1,
-            height: 1,
-        },
-        [0; 4],
-    )
-    .unwrap();
+    let wrong = std::sync::Arc::new(
+        RgbaBuffer::new_filled(
+            ImageSize {
+                width: 1,
+                height: 1,
+            },
+            [0; 4],
+        )
+        .unwrap(),
+    );
     state.pixels = wrong.clone();
     assert!(command.apply(&mut state).is_err());
     assert_eq!(state.annotations, previous);
@@ -661,7 +664,8 @@ fn local_edits_support_brush_and_rectangle_and_leave_annotations_unchanged() {
         },
         vec![0, 0, 0, 255, 255, 255, 255, 255, 0, 0, 0, 255],
     )
-    .unwrap();
+    .unwrap()
+    .into();
     let original = state.pixels.clone();
     let annotations = state.annotations.clone();
     for region in [
@@ -1218,7 +1222,7 @@ fn edit_annotate_copy_and_save_as_round_trip_preserves_the_open_source_and_histo
         viewrs_codec::decode_path(&path, &Default::default(), &CancelToken::new()).unwrap();
     let work = app.session().unwrap().working.as_ref().unwrap();
     assert_eq!(decoded.size(), work.state.pixels.size());
-    assert_ne!(decoded.as_rgba_buffer(), &work.state.pixels);
+    assert_ne!(decoded.as_rgba_buffer(), work.state.pixels.as_ref());
     let expected = viewrs_annotate::composite_annotations(
         &work.state.pixels,
         &work.state.annotations,
@@ -1326,7 +1330,7 @@ fn confirmed_overwrite_keeps_opening_reference_and_reversible_working_document()
     settle_job(&ctx, &mut app);
     assert!(!app.dirty() && app.export.is_none());
     let session = app.session().unwrap();
-    assert_eq!(session.source.as_rgba_buffer(), &pixels);
+    assert_eq!(session.source.as_rgba_buffer().unwrap(), &pixels);
     assert_eq!(session.original.id(), original);
     assert!(session.can_undo());
     let saved =
@@ -1334,7 +1338,7 @@ fn confirmed_overwrite_keeps_opening_reference_and_reversible_working_document()
     assert_ne!(saved.as_rgba_buffer(), &pixels);
     assert_eq!(
         saved.as_rgba_buffer(),
-        &session.working.as_ref().unwrap().state.pixels
+        session.working.as_ref().unwrap().state.pixels.as_ref()
     );
     app.history(&ctx, false);
     settle_job(&ctx, &mut app);
@@ -1346,8 +1350,9 @@ fn confirmed_overwrite_keeps_opening_reference_and_reversible_working_document()
             .as_ref()
             .unwrap()
             .state
-            .pixels,
-        pixels
+            .pixels
+            .as_ref(),
+        &pixels
     );
 }
 
@@ -1393,4 +1398,603 @@ fn close_during_resize_can_save_the_dirty_image_before_exiting() {
     }
     assert!(!app.dirty() && app.pending.is_none());
     assert!(album.0.join("1-edited.png").is_file());
+}
+
+fn loaded_media(ctx: &egui::Context, path: PathBuf) -> Viewrs {
+    let mut app = Viewrs::new(AppConfig::default(), true, vec![path], ctx.clone(), 8192).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.session().is_none() || app.viewer.loading() {
+        frame(ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline, "{:?}", app.viewer.error);
+    }
+    app
+}
+
+#[test]
+fn animated_frame_is_frozen_for_annotation_and_protected_on_export_then_released() {
+    let album = Album::new();
+    let path = album.0.join("anim.gif");
+    let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\0\xff".to_vec();
+    for code in [0x44, 0x4c] {
+        gif.extend_from_slice(b"\x21\xf9\x04\0\xff\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02");
+        gif.extend([code, 1, 0]);
+    }
+    gif.push(0x3b);
+    fs::write(&path, &gif).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = loaded_media(&ctx, path.clone());
+    assert!(app.session().unwrap().source.animated());
+    click_tool(&ctx, &mut app, Key::NextFrame);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.session().unwrap().source.frame != 1 {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    app.set_annotating(&ctx, true);
+    settle_job(&ctx, &mut app);
+    assert!(app.viewer.current_image.as_ref().unwrap().frozen);
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .state
+            .pixels
+            .as_bytes(),
+        &[0, 0, 255, 255]
+    );
+    app.set_annotating(&ctx, false);
+    frame(&ctx, &mut app, None, false);
+    assert!(!app.viewer.current_image.as_ref().unwrap().frozen);
+    let alias = album.0.join(".").join("anim.gif");
+    app.viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .start(
+            &ctx,
+            Job::Export {
+                source: path.clone(),
+                request: export::ExportRequest::new(alias, Default::default()),
+                fonts: Default::default(),
+            },
+        )
+        .unwrap();
+    settle_job(&ctx, &mut app);
+    assert_eq!(app.viewer.error, Some(Key::AnimationProtected));
+    assert_eq!(fs::read(&path).unwrap(), gif);
+    let old = std::sync::Arc::downgrade(&app.session().unwrap().source);
+    app.request(&ctx, PendingAction::Open(vec![album.image("still.pbm")]));
+    while app.viewer.loading() {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    assert!(old.upgrade().is_none());
+    assert!(!app.session().unwrap().source.animated());
+    app.viewer.shutdown();
+}
+
+#[test]
+fn svg_edit_skips_debounce_and_uses_latest_bitmap_until_after_undo() {
+    let album = Album::new();
+    let path = album.0.join("drawing.svg");
+    fs::write(&path,br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = loaded_media(&ctx, path);
+    frame(&ctx, &mut app, Some(InputKey::Plus), false);
+    assert!(app.needs_snapshot(&ctx));
+    app.open_export(&ctx);
+    assert!(app.snapshot_action.is_some());
+    app.cancel_snapshot();
+    assert!(app.export.is_none());
+    app.edit(&ctx, EditRequest::Rotate(viewrs_edit::QuarterTurn::Cw90));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.snapshot_action.is_some() || app.busy() {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    let session = app.session().unwrap();
+    assert_eq!(
+        session.source.size(),
+        viewrs_core::ImageSize {
+            width: 48,
+            height: 24
+        }
+    );
+    assert_eq!(
+        session.size,
+        viewrs_core::ImageSize {
+            width: 24,
+            height: 48
+        }
+    );
+    app.history(&ctx, false);
+    settle_job(&ctx, &mut app);
+    frame(&ctx, &mut app, Some(InputKey::Plus), false);
+    assert!(app.viewer.current_image.as_ref().unwrap().frozen);
+    assert!(app.session().unwrap().can_redo());
+    assert!(!app.needs_snapshot(&ctx));
+    app.viewer.shutdown();
+}
+
+#[test]
+fn themes_follow_system_from_first_frame_without_overwriting_language_preference() {
+    use viewrs_core::ThemeMode;
+    let ctx = egui::Context::default();
+    let mut app = Viewrs::new(AppConfig::default(), false, vec![], ctx.clone(), 8192).unwrap();
+    for (mode, system_theme, dark) in [
+        (ThemeMode::Light, None, false),
+        (ThemeMode::Dark, Some(egui::Theme::Light), true),
+        (ThemeMode::System, Some(egui::Theme::Light), false),
+        (ThemeMode::System, None, true),
+    ] {
+        app.config.theme = mode;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                system_theme,
+                ..Default::default()
+            },
+            |ui| {
+                app.show(ui);
+                assert_eq!(ui.visuals().dark_mode, dark);
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(app.language(), Language::EnUs);
+        assert_eq!(app.config.language, Language::ZhCn);
+    }
+}
+
+#[test]
+fn remapped_copy_compare_and_background_respect_modals_and_releases() {
+    use viewrs_core::BindableAction;
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    let none = egui::Modifiers::NONE;
+    for (action, key, mods) in [
+        (BindableAction::Copy, InputKey::K, none),
+        (
+            BindableAction::CycleBackground,
+            InputKey::C,
+            egui::Modifiers::CTRL,
+        ),
+        (BindableAction::Compare, InputKey::Q, none),
+    ] {
+        app.config
+            .input
+            .rebind(action, settings::chord(key, mods).unwrap())
+            .unwrap();
+    }
+    frame(&ctx, &mut app, Some(InputKey::B), false);
+    assert_eq!(app.canvas.background, Background::Checkerboard);
+    canvas_input(&ctx, &mut app, vec![egui::Event::Copy]);
+    assert_eq!(app.canvas.background, Background::Black);
+    assert!(!app.busy());
+    canvas_input(&ctx, &mut app, vec![press(InputKey::Q, none)]);
+    assert!(app.comparing);
+    frame(&ctx, &mut app, Some(InputKey::Q), false);
+    assert!(!app.comparing);
+    app.settings.open = true;
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                Default::default(),
+                egui::vec2(320., 240.),
+            )),
+            events: vec![egui::Event::Copy, press(InputKey::K, none)],
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    output.textures_delta.clear();
+    assert_eq!(app.canvas.background, Background::Black);
+    assert!(!app.busy());
+    assert!(app.settings.open);
+}
+
+fn wheel_event() -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0., -1.),
+        source: egui::MouseWheelSource::Wheel,
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn wheel_navigation_uses_unsaved_guard_only_over_canvas() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    app.config.input.wheel = viewrs_core::WheelBehavior::Navigate;
+    let before = app.canvas.percent();
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(egui::pos2(20., 8.)),
+            wheel_event(),
+        ],
+    );
+    assert!(app.pending.is_none());
+    let center = app.canvas_rect.center();
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![egui::Event::PointerMoved(center), wheel_event()],
+    );
+    assert!(matches!(
+        app.pending,
+        Some(PendingAction::Navigate(InputKey::ArrowRight))
+    ));
+    assert_eq!(app.canvas.percent(), before);
+    assert!(app.dirty());
+}
+
+#[test]
+fn filmstrip_click_waits_for_discard_and_preserves_directory_generation() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    assert!(!app.filmstrip.expanded);
+    click_tool(&ctx, &mut app, Key::Filmstrip);
+    assert!(app.filmstrip.expanded);
+    frame(&ctx, &mut app, None, false);
+    frame(&ctx, &mut app, None, false);
+    let generation = app.viewer.directory_gen;
+    let pos = egui::pos2(116., app.canvas_rect.bottom() + 30.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![egui::Event::PointerMoved(pos), button(true), button(false)],
+    );
+    assert!(matches!(app.pending, Some(PendingAction::Select(1))));
+    assert!(app.dirty());
+    assert_eq!(app.viewer.directory().unwrap().current_index(), Some(0));
+    app.discard_pending(&ctx);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.viewer.loading() {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    assert_eq!(app.viewer.directory().unwrap().current_index(), Some(1));
+    assert_eq!(app.viewer.directory_gen, generation);
+    assert!(!app.dirty());
+    app.request(&ctx, PendingAction::Select(usize::MAX));
+    assert!(!app.viewer.loading());
+}
+
+#[test]
+fn settings_capture_uses_escape_before_closing_and_binds_without_firing_global_actions() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    click_tool(&ctx, &mut app, Key::Settings);
+    assert!(app.settings.open);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::ShortcutArrowLeft);
+    frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    assert!(app.settings.open);
+    click_tool(&ctx, &mut app, Key::ShortcutArrowLeft);
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            press(InputKey::ControlLeft, egui::Modifiers::CTRL),
+            press(InputKey::G, egui::Modifiers::CTRL),
+        ],
+    );
+    assert_eq!(
+        app.config
+            .input
+            .action_for(settings::chord(InputKey::G, egui::Modifiers::CTRL).unwrap()),
+        Some(viewrs_core::BindableAction::Previous)
+    );
+    assert!(!app.viewer.loading());
+    frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    assert!(!app.settings.open);
+}
+
+#[test]
+fn preview_is_transient_and_apply_and_undo_preserve_committed_snapshots() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    let source = app.session().unwrap().committed();
+    click_tool(&ctx, &mut app, Key::ColorTools);
+    click_tool(&ctx, &mut app, Key::Cool);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.canvas.color_preview.is_none() {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    assert!(!app.dirty());
+    assert!(source.same(&app.session().unwrap().committed()));
+    frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    assert!(app.canvas.color_preview.is_none() && !app.color.open);
+    app.begin_color(&ctx);
+    app.apply_color(&ctx);
+    assert!(!app.busy() && !app.dirty());
+    app.begin_color(&ctx);
+    app.color.adjustment.sliders.exposure = -1.;
+    app.apply_color(&ctx);
+    settle_job(&ctx, &mut app);
+    let edited = app.session().unwrap().committed();
+    assert!(app.dirty() && app.last_title.starts_with('*'));
+    assert_eq!(edited.pixels().unwrap().as_bytes(), &[128, 128, 128, 255]);
+    app.history(&ctx, false);
+    settle_job(&ctx, &mut app);
+    assert!(!app.dirty());
+    assert_eq!(
+        app.session().unwrap().committed().pixels().unwrap(),
+        source.pixels().unwrap()
+    );
+    assert_eq!(edited.pixels().unwrap().as_bytes(), &[128, 128, 128, 255]);
+    app.history(&ctx, true);
+    settle_job(&ctx, &mut app);
+    assert_eq!(
+        app.session().unwrap().committed().pixels().unwrap(),
+        edited.pixels().unwrap()
+    );
+}
+
+#[test]
+fn applying_preset_before_navigation_still_requires_unsaved_decision() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    app.begin_color(&ctx);
+    app.color.adjustment.sliders.brightness = -10.;
+    click_tool(&ctx, &mut app, Key::Sepia);
+    assert!(app.color.adjustment.sliders.is_identity());
+    app.request(&ctx, PendingAction::Select(1));
+    assert!(app.color.modal() && app.pending.is_none());
+    assert!(!app.viewer.loading());
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Apply);
+    settle_job(&ctx, &mut app);
+    assert!(!app.color.open && app.dirty());
+    assert!(matches!(app.pending, Some(PendingAction::Select(1))));
+    assert_eq!(app.viewer.directory().unwrap().current_index(), Some(0));
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .history
+            .undo_len(),
+        1
+    );
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .committed()
+            .pixels()
+            .unwrap()
+            .as_bytes(),
+        &[255, 255, 239, 255]
+    );
+}
+
+#[test]
+fn color_guard_protects_copy_export_mode_changes_and_minimized_close() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    app.begin_color(&ctx);
+    app.color.adjustment.sliders.sharpen = 20.;
+    app.copy_image(&ctx);
+    assert!(app.color.modal() && !app.busy());
+    frame(&ctx, &mut app, None, false);
+    frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    assert!(app.color.open && !app.color.modal());
+    app.open_export(&ctx);
+    assert!(app.color.modal() && app.export.is_none());
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Discard);
+    assert!(app.export.is_some() && !app.color.open);
+    app.export = None;
+    app.begin_color(&ctx);
+    app.color.adjustment.sliders.tint = 20.;
+    app.set_annotating(&ctx, true);
+    assert!(app.color.modal() && !app.annotating);
+    app.color.pending = None;
+    let mut input = egui::RawInput::default();
+    let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+    viewport.minimized = Some(true);
+    viewport.events.push(egui::ViewportEvent::Close);
+    let mut mock = eframe::Frame::_new_kittest();
+    let logic = ctx.run_logic(&input, |ctx| eframe::App::logic(&mut app, ctx, &mut mock));
+    assert!(
+        logic.viewport_commands[&egui::ViewportId::ROOT].contains(&ViewportCommand::CancelClose)
+    );
+    assert!(matches!(
+        app.color.pending,
+        Some(color::AfterColor::Guard(PendingAction::Close))
+    ));
+    assert!(app.pending.is_none());
+}
+
+fn photo_with_exif(album: &Album) -> PathBuf {
+    let path = album.0.join("photo.png");
+    let pixels = RgbaBuffer::new_filled(
+        ImageSize {
+            width: 3,
+            height: 2,
+        },
+        [17, 29, 31, 255],
+    )
+    .unwrap();
+    let raw = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x01\0\0\0\0\0\0\0";
+    let options = viewrs_codec::ExportOptions {
+        exif_policy: viewrs_codec::ExifPolicy::PreserveNormalized,
+        raw_exif: Some(raw.to_vec()),
+        ..Default::default()
+    };
+    let outcome =
+        viewrs_codec::export_to_path(&pixels, &path, &options, &CancelToken::new()).unwrap();
+    assert!(outcome.exif_preserved);
+    path
+}
+
+#[test]
+fn remove_exif_copy_and_confirmed_overwrite_keep_edits_and_prevent_restoring_old_exif() {
+    let album = Album::new();
+    let path = photo_with_exif(&album);
+    let ctx = egui::Context::default();
+    let mut app = loaded_media(&ctx, path.clone());
+    let original = app.session().unwrap().original.id();
+    let original_file = fs::read(&path).unwrap();
+    let has_exif = |path: &std::path::Path| {
+        viewrs_codec::decode_path(path, &Default::default(), &CancelToken::new())
+            .unwrap()
+            .raw_exif()
+            .is_some()
+    };
+    assert!(has_exif(&path));
+    app.edit(&ctx, EditRequest::Rotate(viewrs_edit::QuarterTurn::Cw90));
+    settle_job(&ctx, &mut app);
+    app.inspector.open = true;
+    frame(&ctx, &mut app, None, false);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::StripExif);
+    assert!(app.export.as_ref().unwrap().strip_only);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Export);
+    settle_job(&ctx, &mut app);
+    assert_eq!(app.notice.map(|n| n.0), Some(Key::ExifStripped));
+    assert_eq!(fs::read(&path).unwrap(), original_file);
+    assert!(!has_exif(&album.0.join("photo-edited.png")));
+    assert!(!app.session().unwrap().exif_removed);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::StripExif);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::OverwriteSource);
+    settle_job(&ctx, &mut app);
+    assert!(app.export.is_some());
+    assert_eq!(fs::read(&path).unwrap(), original_file);
+    frame(&ctx, &mut app, None, false);
+    frame(&ctx, &mut app, Some(InputKey::Enter), false);
+    assert!(!app.session().unwrap().exif_removed);
+    assert_eq!(fs::read(&path).unwrap(), original_file);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::OverwriteSource);
+    settle_job(&ctx, &mut app);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Replace);
+    settle_job(&ctx, &mut app);
+    assert!(app.session().unwrap().exif_removed);
+    assert!(!has_exif(&path));
+    assert_eq!(app.session().unwrap().original.id(), original);
+    assert!(app.session().unwrap().can_undo());
+    assert_eq!(app.notice.map(|n| n.0), Some(Key::ExifStripped));
+    let out = canvas_input(&ctx, &mut app, Vec::new());
+    assert!(out.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==text(app.language(),Key::ExifMissing))));
+    app.history(&ctx, false);
+    settle_job(&ctx, &mut app);
+    assert!(app.session().unwrap().can_redo());
+    let next = album.0.join("next.png");
+    let mut request = export::ExportRequest::new(next.clone(), Default::default());
+    request.options.exif_policy = viewrs_codec::ExifPolicy::PreserveNormalized;
+    app.viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .start(
+            &ctx,
+            Job::Export {
+                source: path,
+                request,
+                fonts: Default::default(),
+            },
+        )
+        .unwrap();
+    settle_job(&ctx, &mut app);
+    assert!(!has_exif(&next));
+}
+
+#[test]
+fn strip_exif_waits_for_color_guard_and_failed_output_keeps_source_metadata() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let path = photo_with_exif(&album);
+    let original = fs::read(&path).unwrap();
+    let mut app = loaded_media(&ctx, path.clone());
+    app.begin_color(&ctx);
+    app.color.adjustment.sliders.exposure = -1.;
+    app.export_with_policy(&ctx, true);
+    assert!(app.color.modal() && app.export.is_none());
+    app.apply_color(&ctx);
+    settle_job(&ctx, &mut app);
+    assert!(app.dirty());
+    let dialog = app.export.as_mut().unwrap();
+    assert!(dialog.strip_only);
+    dialog.picked(Some(album.0.join("missing").join("copy.png")));
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Export);
+    settle_job(&ctx, &mut app);
+    assert_eq!(app.viewer.error, Some(Key::InvalidPath));
+    assert!(!app.session().unwrap().exif_removed);
+    assert!(app.dirty());
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn compact_hidpi_panels_leave_a_canvas_and_inspector_wheel_does_not_zoom() {
+    let album = Album::new();
+    let ctx = egui::Context::default();
+    let mut app = loaded_media(&ctx, photo_with_exif(&album));
+    app.inspector.open = true;
+    app.filmstrip.expanded = true;
+    app.begin_color(&ctx);
+    let screen = egui::Rect::from_min_size(Default::default(), egui::vec2(320., 240.));
+    for language in [Language::ZhCn, Language::EnUs] {
+        app.config.language = language;
+        for dpi in [1., 1.25, 1.5, 2.] {
+            let render = |app: &mut Viewrs, events| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(dpi);
+                let mut output = ctx.run_ui(input, |ui| app.show(ui));
+                output.textures_delta.clear();
+                assert_eq!(output.pixels_per_point, dpi);
+                output
+            };
+            render(&mut app, vec![]);
+            let out = render(&mut app, vec![]);
+            let canvas = app.canvas_rect;
+            assert!(
+                screen.contains_rect(canvas) && canvas.height() >= 32. && canvas.width() > 100.,
+                "{canvas:?}"
+            );
+            let texture = app.session().unwrap().texture.id();
+            assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Mesh(mesh) if mesh.texture_id==texture && canvas.contains_rect(s.clip_rect))));
+            let scale = app.canvas.percent();
+            let pos = egui::pos2(canvas.right() + 20., canvas.center().y);
+            render(
+                &mut app,
+                vec![egui::Event::PointerMoved(pos), wheel_event()],
+            );
+            assert_eq!(app.canvas.percent(), scale);
+        }
+    }
 }

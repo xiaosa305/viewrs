@@ -59,6 +59,8 @@ pub(super) struct ExportDialog {
     preserve: bool,
     confirmation: Option<ExportRequest>,
     focus_cancel: bool,
+    pub animated: bool,
+    pub strip_only: bool,
 }
 
 impl ExportDialog {
@@ -79,6 +81,8 @@ impl ExportDialog {
             preserve: false,
             confirmation: None,
             focus_cancel: false,
+            animated: false,
+            strip_only: false,
         }
     }
 
@@ -97,7 +101,7 @@ impl ExportDialog {
         let flatten = self.black && matches!(format, ExportFormat::Jpeg { .. } | ExportFormat::Bmp);
         ExportOptions {
             format,
-            exif_policy: if self.preserve {
+            exif_policy: if self.preserve && !self.strip_only {
                 ExifPolicy::PreserveNormalized
             } else {
                 ExifPolicy::Strip
@@ -198,7 +202,14 @@ impl ExportDialog {
                             ui.selectable_value(&mut self.black, true, label(Key::Black));
                         });
                     }
-                    ui.checkbox(&mut self.preserve, label(Key::PreserveExif));
+                    if self.animated {
+                        ui.label(label(Key::CurrentFrameOnly));
+                    }
+                    if self.strip_only {
+                        ui.label(label(Key::ExportNoExif));
+                    } else {
+                        ui.checkbox(&mut self.preserve, label(Key::PreserveExif));
+                    }
                     let name = ui.label(label(Key::Destination));
                     let mut path = self.path.to_string_lossy().into_owned();
                     if ui
@@ -224,7 +235,7 @@ impl ExportDialog {
                         }
                         if ui
                             .add_enabled(
-                                matches_format(&self.source, format),
+                                !self.animated && matches_format(&self.source, format),
                                 egui::Button::new(label(Key::OverwriteSource)),
                             )
                             .clicked()

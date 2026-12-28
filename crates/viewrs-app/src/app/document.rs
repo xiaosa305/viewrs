@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use viewrs_annotate::{AnnotateCommand, AnnotationDocument};
-use viewrs_codec::DecodedImage;
+use viewrs_codec::{DecodedMedia, ImageFormat};
 use viewrs_core::{CancelToken, Command, CommandStack, ImageSize, RgbaBuffer};
 use viewrs_edit::{EditCommand, EditError};
 
@@ -10,7 +10,7 @@ use super::worker::{Job, JobOutput, Worker};
 use crate::i18n::Key;
 
 pub(super) struct DocumentState {
-    pub pixels: RgbaBuffer,
+    pub pixels: Arc<RgbaBuffer>,
     pub annotations: AnnotationDocument,
     pub cancel: CancelToken,
 }
@@ -50,12 +50,12 @@ impl DocumentCommand {
                 .map_err(|_| Key::EditFailed)
             };
         match self {
-            Self::Edit(edit) => run_edit(edit, &mut state.pixels),
+            Self::Edit(edit) => run_edit(edit, Arc::make_mut(&mut state.pixels)),
             Self::Annotate(annotate) => run_annotation(annotate, &mut state.annotations, apply),
             Self::GeometryAndAnnotate { edit, annotate } => {
                 // 几何命令只使用 replace_all。先交换标注快照，像素失败时反向交换无需再次分配。
                 run_annotation(annotate, &mut state.annotations, apply)?;
-                if let Err(error) = run_edit(edit, &mut state.pixels) {
+                if let Err(error) = run_edit(edit, Arc::make_mut(&mut state.pixels)) {
                     run_annotation(annotate, &mut state.annotations, !apply)?;
                     return Err(error);
                 }
@@ -100,10 +100,10 @@ pub(super) struct WorkingDocument {
 }
 
 impl WorkingDocument {
-    pub fn new(source: &DecodedImage) -> Self {
+    pub fn new(source: &RgbaBuffer) -> Self {
         Self {
             state: DocumentState {
-                pixels: source.as_rgba_buffer().clone(),
+                pixels: Arc::new(source.clone()),
                 annotations: AnnotationDocument::default(),
                 cancel: CancelToken::new(),
             },
@@ -112,8 +112,99 @@ impl WorkingDocument {
     }
 }
 
+pub(super) struct Snapshot {
+    pub media: Arc<DecodedMedia>,
+    pub frame: usize,
+    raster: Option<RgbaBuffer>,
+    size: ImageSize,
+}
+
+impl Snapshot {
+    pub fn new(
+        media: Arc<DecodedMedia>,
+        frame: usize,
+        raster: Option<RgbaBuffer>,
+    ) -> Result<Self, Key> {
+        let size = Self::pixels(&media, frame, raster.as_ref())?.size();
+        Ok(Self {
+            media,
+            frame,
+            raster,
+            size,
+        })
+    }
+
+    fn pixels<'a>(
+        media: &'a DecodedMedia,
+        frame: usize,
+        raster: Option<&'a RgbaBuffer>,
+    ) -> Result<&'a RgbaBuffer, Key> {
+        match media {
+            DecodedMedia::Static(image) => Ok(image.as_rgba_buffer()),
+            DecodedMedia::Animated(animation) => animation
+                .frames
+                .get(frame)
+                .map(|f| &f.buffer)
+                .ok_or(Key::DecodeError),
+            DecodedMedia::Vector(_) => raster.ok_or(Key::DecodeError),
+        }
+    }
+
+    pub fn as_rgba_buffer(&self) -> Result<&RgbaBuffer, Key> {
+        Self::pixels(&self.media, self.frame, self.raster.as_ref())
+    }
+
+    pub fn size(&self) -> ImageSize {
+        self.size
+    }
+
+    pub fn format(&self) -> ImageFormat {
+        match self.media.as_ref() {
+            DecodedMedia::Static(image) => image.format(),
+            DecodedMedia::Animated(animation) => animation.format,
+            DecodedMedia::Vector(_) => ImageFormat::Svg,
+        }
+    }
+
+    pub fn animated(&self) -> bool {
+        matches!(self.media.as_ref(), DecodedMedia::Animated(_))
+    }
+
+    pub fn raw_exif(&self) -> Option<&[u8]> {
+        match self.media.as_ref() {
+            DecodedMedia::Static(image) => image.raw_exif(),
+            DecodedMedia::Animated(animation) => animation.raw_exif.as_deref(),
+            DecodedMedia::Vector(_) => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) enum CommittedPixels {
+    Source(Arc<Snapshot>),
+    Edited(Arc<RgbaBuffer>),
+}
+
+impl CommittedPixels {
+    pub fn pixels(&self) -> Result<&RgbaBuffer, Key> {
+        match self {
+            Self::Source(source) => source.as_rgba_buffer(),
+            Self::Edited(pixels) => Ok(pixels),
+        }
+    }
+
+    pub fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Source(a), Self::Source(b)) => Arc::ptr_eq(a, b),
+            (Self::Edited(a), Self::Edited(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
 pub(super) struct EditSession {
-    pub source: Arc<DecodedImage>,
+    pub source: Arc<Snapshot>,
+    pub exif_removed: bool,
     pub size: ImageSize,
     pub texture: egui::TextureHandle,
     pub original: egui::TextureHandle,
@@ -124,9 +215,12 @@ pub(super) struct EditSession {
 }
 
 impl EditSession {
-    pub fn new(source: Arc<DecodedImage>, texture: egui::TextureHandle) -> Self {
+    pub fn new(ctx: &egui::Context, (source, pixels): (Snapshot, egui::ColorImage)) -> Self {
+        let texture = load_texture(ctx, pixels);
+        let source = Arc::new(source);
         Self {
             size: source.size(),
+            exif_removed: false,
             source,
             original: texture.clone(),
             texture,
@@ -134,6 +228,13 @@ impl EditSession {
             worker: Worker::default(),
             dirty_before_job: false,
             preview: None,
+        }
+    }
+
+    pub fn committed(&self) -> CommittedPixels {
+        match &self.working {
+            Some(work) => CommittedPixels::Edited(work.state.pixels.clone()),
+            None => CommittedPixels::Source(self.source.clone()),
         }
     }
 
@@ -184,7 +285,12 @@ impl EditSession {
             .or(self.preview.as_ref())
     }
 
-    pub fn start(&mut self, ctx: &egui::Context, job: Job) -> Result<(), Key> {
+    pub fn start(&mut self, ctx: &egui::Context, mut job: Job) -> Result<(), Key> {
+        if self.exif_removed
+            && let Job::Export { request, .. } = &mut job
+        {
+            request.options.exif_policy = viewrs_codec::ExifPolicy::Strip;
+        }
         self.dirty_before_job = self.is_dirty();
         let preview = self
             .working
@@ -198,6 +304,14 @@ impl EditSession {
 
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<Result<JobOutput, Key>> {
         let result = self.worker.poll(ctx, &mut self.working)?;
+        if let Ok(JobOutput::Saved {
+            original: true,
+            outcome,
+        }) = &result
+            && !outcome.exif_preserved
+        {
+            self.exif_removed = true;
+        }
         self.preview = None;
         Some(result)
     }

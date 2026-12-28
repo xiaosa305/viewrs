@@ -39,6 +39,12 @@ impl Platform for System {
         dialog.save_file()
     }
 
+    fn copy_text_to_clipboard(text: &str) -> io::Result<()> {
+        arboard::Clipboard::new()
+            .and_then(|mut clipboard| clipboard.set_text(text))
+            .map_err(io::Error::other)
+    }
+
     fn copy_rgba_to_clipboard(pixels: &RgbaBuffer) -> io::Result<()> {
         let image = arboard::ImageData {
             width: pixels.width() as usize,

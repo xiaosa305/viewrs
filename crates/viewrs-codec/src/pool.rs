@@ -8,8 +8,8 @@ use std::{
 };
 
 use crate::{
-    CacheStats, CancelToken, DecodeError, DecodeLimits, DecodeRequestId, DecodedImage, FileStamp,
-    ImageCache, cancel::check_cancelled, decode_path,
+    CacheStats, CancelToken, DecodeError, DecodeLimits, DecodeRequestId, DecodedImage,
+    DecodedMedia, FileStamp, ImageCache, cancel::check_cancelled, decode_media_path, decode_path,
 };
 
 pub struct DecodePoolConfig {
@@ -63,7 +63,43 @@ impl DecodeEvent {
     }
 }
 
+#[derive(Debug)]
+pub enum MediaDecodeEvent {
+    Ready {
+        request_id: DecodeRequestId,
+        path: PathBuf,
+        media: Arc<DecodedMedia>,
+        from_cache: bool,
+    },
+    Failed {
+        request_id: DecodeRequestId,
+        path: PathBuf,
+        error: DecodeError,
+    },
+    Cancelled {
+        request_id: DecodeRequestId,
+        path: PathBuf,
+    },
+}
+
+impl MediaDecodeEvent {
+    pub fn request_id(&self) -> DecodeRequestId {
+        match self {
+            Self::Ready { request_id, .. }
+            | Self::Failed { request_id, .. }
+            | Self::Cancelled { request_id, .. } => *request_id,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Image,
+    Media,
+}
+
 struct Job {
+    kind: Kind,
     request_id: DecodeRequestId,
     path: PathBuf,
     cancel: CancelToken,
@@ -85,6 +121,8 @@ struct Shared {
     // 同时访问两把锁时总是先锁 state。关闭后仍允许投递新提交的失败事件。
     results: Mutex<(VecDeque<DecodeEvent>, bool)>,
     available: Condvar,
+    media_results: Mutex<(VecDeque<MediaDecodeEvent>, bool)>,
+    media_available: Condvar,
     #[cfg(test)]
     after_decode: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
 }
@@ -116,6 +154,8 @@ impl DecodePool {
                 work: Condvar::new(),
                 results: Mutex::new((VecDeque::new(), false)),
                 available: Condvar::new(),
+                media_results: Mutex::new((VecDeque::new(), false)),
+                media_available: Condvar::new(),
                 #[cfg(test)]
                 after_decode: Mutex::new(None),
             }),
@@ -137,14 +177,29 @@ impl DecodePool {
     }
 
     pub fn request_current(&self, path: PathBuf) -> DecodeRequestId {
-        self.enqueue(path, CancelToken::new(), true)
+        self.enqueue(Kind::Image, path, CancelToken::new(), true)
     }
 
     pub fn submit(&self, path: PathBuf, cancel: CancelToken) -> DecodeRequestId {
-        self.enqueue(path, cancel, false)
+        self.enqueue(Kind::Image, path, cancel, false)
     }
 
-    fn enqueue(&self, path: PathBuf, cancel: CancelToken, current: bool) -> DecodeRequestId {
+    /// Shares the current request slot with request_current, cancelling either kind.
+    pub fn request_current_media(&self, path: PathBuf) -> DecodeRequestId {
+        self.enqueue(Kind::Media, path, CancelToken::new(), true)
+    }
+
+    pub fn submit_media(&self, path: PathBuf, cancel: CancelToken) -> DecodeRequestId {
+        self.enqueue(Kind::Media, path, cancel, false)
+    }
+
+    fn enqueue(
+        &self,
+        kind: Kind,
+        path: PathBuf,
+        cancel: CancelToken,
+        current: bool,
+    ) -> DecodeRequestId {
         let shared = &self.shared;
         let mut state = lock(&shared.state);
         state.last_id += 1;
@@ -156,10 +211,12 @@ impl DecodePool {
             }
             state.pending.retain(|job| {
                 if job.cancel.is_cancelled() {
-                    shared.post(DecodeEvent::Cancelled {
-                        request_id: job.request_id,
-                        path: job.path.clone(),
-                    });
+                    shared.post_error(
+                        job.kind,
+                        job.request_id,
+                        job.path.clone(),
+                        DecodeError::Cancelled,
+                    );
                     notify = true;
                     false
                 } else {
@@ -168,14 +225,11 @@ impl DecodePool {
             });
         }
         if state.stopped {
-            shared.post(DecodeEvent::Failed {
-                request_id,
-                path,
-                error: DecodeError::PoolShutDown,
-            });
+            shared.post_error(kind, request_id, path, DecodeError::PoolShutDown);
             notify = true;
         } else {
             state.pending.push_back(Job {
+                kind,
                 request_id,
                 path,
                 cancel,
@@ -189,6 +243,12 @@ impl DecodePool {
         request_id
     }
 
+    pub fn cancel_current(&self) {
+        if let Some((_, token)) = lock(&self.shared.state).active.take() {
+            token.cancel();
+        }
+    }
+
     pub fn active_request_id(&self) -> Option<DecodeRequestId> {
         lock(&self.shared.state).active.as_ref().map(|(id, _)| *id)
     }
@@ -198,15 +258,15 @@ impl DecodePool {
     }
 
     pub fn recv(&self) -> Option<DecodeEvent> {
-        let mut results = lock(&self.shared.results);
-        while results.0.is_empty() && !results.1 {
-            results = self
-                .shared
-                .available
-                .wait(results)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        results.0.pop_front()
+        receive(&self.shared.results, &self.shared.available)
+    }
+
+    pub fn try_recv_media(&self) -> Option<MediaDecodeEvent> {
+        lock(&self.shared.media_results).0.pop_front()
+    }
+
+    pub fn recv_media(&self) -> Option<MediaDecodeEvent> {
+        receive(&self.shared.media_results, &self.shared.media_available)
     }
 
     /// 非当前事件（包括通用请求的事件）会被丢弃。
@@ -253,10 +313,7 @@ impl DecodePool {
         let notify = !state.pending.is_empty();
         for job in state.pending.drain(..) {
             job.cancel.cancel();
-            shared.post(DecodeEvent::Cancelled {
-                request_id: job.request_id,
-                path: job.path,
-            });
+            shared.post_error(job.kind, job.request_id, job.path, DecodeError::Cancelled);
         }
         shared.close_if_finished(&state);
         drop(state);
@@ -287,8 +344,23 @@ impl Drop for DecodePool {
     }
 }
 
+fn receive<T>(queue: &Mutex<(VecDeque<T>, bool)>, available: &Condvar) -> Option<T> {
+    let mut results = lock(queue);
+    while results.0.is_empty() && !results.1 {
+        results = available
+            .wait(results)
+            .unwrap_or_else(PoisonError::into_inner);
+    }
+    results.0.pop_front()
+}
+
+enum Output {
+    Image(Arc<DecodedImage>),
+    Media(Arc<DecodedMedia>),
+}
+
 struct Outcome {
-    image: Arc<DecodedImage>,
+    output: Output,
     from_cache: bool,
     stamp: Option<FileStamp>,
 }
@@ -303,10 +375,44 @@ impl Shared {
         self.available.notify_one();
     }
 
+    fn post_media(&self, event: MediaDecodeEvent) {
+        lock(&self.media_results).0.push_back(event);
+        self.media_available.notify_one();
+    }
+
+    fn post_error(
+        &self,
+        kind: Kind,
+        request_id: DecodeRequestId,
+        path: PathBuf,
+        error: DecodeError,
+    ) {
+        match (kind, error) {
+            (Kind::Image, DecodeError::Cancelled) => {
+                self.post(DecodeEvent::Cancelled { request_id, path })
+            }
+            (Kind::Media, DecodeError::Cancelled) => {
+                self.post_media(MediaDecodeEvent::Cancelled { request_id, path })
+            }
+            (Kind::Image, error) => self.post(DecodeEvent::Failed {
+                request_id,
+                path,
+                error,
+            }),
+            (Kind::Media, error) => self.post_media(MediaDecodeEvent::Failed {
+                request_id,
+                path,
+                error,
+            }),
+        }
+    }
+
     fn close_if_finished(&self, state: &State) {
         if state.stopped && state.running.is_empty() {
             lock(&self.results).1 = true;
             self.available.notify_all();
+            lock(&self.media_results).1 = true;
+            self.media_available.notify_all();
         }
     }
 
@@ -334,6 +440,7 @@ impl Shared {
         while let Some(job) = self.take_job() {
             let result = self.decode(&job);
             let Job {
+                kind,
                 request_id,
                 path,
                 cancel,
@@ -341,30 +448,37 @@ impl Shared {
             // 将最后一次取消检查、缓存提交和结果投递与切图、关闭串行化。
             let mut state = lock(&self.state);
             state.running.remove(&request_id);
-            let event = match check_cancelled(&cancel).and(result) {
-                Err(DecodeError::Cancelled) => DecodeEvent::Cancelled { request_id, path },
-                Err(error) => DecodeEvent::Failed {
-                    request_id,
-                    path,
-                    error,
-                },
+            match check_cancelled(&cancel).and(result) {
+                Err(error) => self.post_error(kind, request_id, path, error),
                 Ok(Outcome {
-                    image,
+                    output,
                     from_cache,
                     stamp,
-                }) => {
-                    if !from_cache && stamp.is_some() {
-                        state.cache.insert(path.clone(), stamp, image.clone());
+                }) => match output {
+                    Output::Image(image) => {
+                        if !from_cache && stamp.is_some() {
+                            state.cache.insert(path.clone(), stamp, image.clone());
+                        }
+                        self.post(DecodeEvent::Ready {
+                            request_id,
+                            path,
+                            image,
+                            from_cache,
+                        });
                     }
-                    DecodeEvent::Ready {
-                        request_id,
-                        path,
-                        image,
-                        from_cache,
+                    Output::Media(media) => {
+                        if !from_cache && stamp.is_some() {
+                            state.cache.insert_media(path.clone(), stamp, media.clone());
+                        }
+                        self.post_media(MediaDecodeEvent::Ready {
+                            request_id,
+                            path,
+                            media,
+                            from_cache,
+                        });
                     }
-                }
-            };
-            self.post(event);
+                },
+            }
             self.close_if_finished(&state);
             drop(state);
             self.wake();
@@ -375,14 +489,27 @@ impl Shared {
         check_cancelled(&job.cancel)?;
         let stamp = file_stamp(&job.path);
         check_cancelled(&job.cancel)?;
-        if let Some(image) = lock(&self.state).cache.get(&job.path, stamp) {
+        let cached = {
+            let cache = &mut lock(&self.state).cache;
+            match job.kind {
+                Kind::Image => cache.get(&job.path, stamp).map(Output::Image),
+                Kind::Media => cache.get_media(&job.path, stamp).map(Output::Media),
+            }
+        };
+        if let Some(output) = cached {
             return Ok(Outcome {
-                image,
+                output,
                 from_cache: true,
                 stamp,
             });
         }
-        let image = Arc::new(decode_path(&job.path, &self.config.limits, &job.cancel)?);
+        let limits = &self.config.limits;
+        let output = crate::decode::guarded_decode(|| match job.kind {
+            Kind::Image => decode_path(&job.path, limits, &job.cancel)
+                .map(|image| Output::Image(Arc::new(image))),
+            Kind::Media => decode_media_path(&job.path, limits, &job.cancel)
+                .map(|media| Output::Media(Arc::new(media))),
+        })?;
         #[cfg(test)]
         {
             let hook = lock(&self.after_decode).clone();
@@ -393,7 +520,7 @@ impl Shared {
         check_cancelled(&job.cancel)?;
         let stamp = stamp.filter(|before| Some(*before) == file_stamp(&job.path));
         Ok(Outcome {
-            image,
+            output,
             from_cache: false,
             stamp,
         })

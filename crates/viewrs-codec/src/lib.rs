@@ -25,7 +25,7 @@ pub use media::{
     AnimationFrame, DecodedAnimation, DecodedMedia, LoopCount, decode_media_bytes,
     decode_media_path,
 };
-pub use pool::{DecodeEvent, DecodePool, DecodePoolConfig};
+pub use pool::{DecodeEvent, DecodePool, DecodePoolConfig, MediaDecodeEvent};
 pub use save::export_to_path;
 pub use svg::VectorImage;
 pub use thumbnail::{

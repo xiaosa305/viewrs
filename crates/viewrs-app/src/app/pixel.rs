@@ -63,6 +63,12 @@ impl PixelTools {
         self.resize.is_some()
     }
 
+    pub fn sync_resize(&mut self, size: ImageSize) {
+        if self.modal() {
+            self.resize = Some(Resize::new(size));
+        }
+    }
+
     pub fn cancel_drag(&mut self) {
         if let Some(drag) = self.drag.take() {
             self.selection = drag.original;

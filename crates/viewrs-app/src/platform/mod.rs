@@ -21,6 +21,7 @@ pub use windows::System;
 pub trait Platform {
     fn chinese_font(labels: &[&str]) -> Option<FontData>;
     fn pick_save_path(suggested: &Path, extension: &str) -> Option<PathBuf>;
+    fn copy_text_to_clipboard(text: &str) -> io::Result<()>;
     fn copy_rgba_to_clipboard(pixels: &RgbaBuffer) -> io::Result<()>;
 }
 

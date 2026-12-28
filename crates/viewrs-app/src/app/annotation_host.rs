@@ -11,6 +11,18 @@ impl Viewrs {
     }
 
     pub(super) fn set_annotating(&mut self, ctx: &egui::Context, enabled: bool) {
+        if self.color.open {
+            self.leave_color(ctx, super::color::AfterColor::Annotation(enabled));
+            return;
+        }
+        self.inspector.picking = false;
+        if enabled && self.needs_snapshot(ctx) {
+            self.defer_snapshot(ctx, super::media::SnapshotAction::Annotate);
+            return;
+        }
+        if enabled {
+            self.freeze_media();
+        }
         self.commit_text(ctx);
         self.annotation.cancel_drag();
         self.pixel = Default::default();
@@ -87,7 +99,7 @@ impl Viewrs {
     }
 
     pub(super) fn annotation_bar(&mut self, ui: &mut egui::Ui) {
-        let lang = self.config.language;
+        let lang = self.language();
         Self::tool_row(ui, "annotation", |ui| self.annotation.toolbar(ui, lang));
         let command = Self::tool_row(ui, "annotation-properties", |ui| {
             ui.set_min_height(ui.spacing().interact_size.y);

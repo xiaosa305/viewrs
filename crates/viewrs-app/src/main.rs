@@ -4,22 +4,36 @@ mod app;
 mod i18n;
 mod platform;
 
-use app::Viewrs;
+use app::{Viewrs, persistence::Persistence};
 use eframe::egui;
 use platform::{Platform, System};
-use viewrs_core::{AppConfig, Language};
+use std::{io, path::PathBuf};
+use viewrs_core::{Language, config_path};
 
 fn main() -> eframe::Result {
+    let mut persistence = Persistence::start(|| {
+        let exe = std::env::current_exe()?;
+        let parent = exe
+            .parent()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let app_data = std::env::var_os("APPDATA")
+            .filter(|name| !name.is_empty())
+            .map(PathBuf::from);
+        config_path(parent, app_data.as_deref())?
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
+    });
     let font = System::chinese_font(&i18n::chinese_labels());
     let paths = std::env::args_os()
         .skip(1)
         .map(std::path::PathBuf::from)
         .collect();
-    let mut config = AppConfig::default();
-    if font.is_none() {
-        config.language = Language::EnUs;
-    }
-    let title = i18n::text(config.language, i18n::Key::Title);
+    let config = persistence.initial();
+    let language = if font.is_some() {
+        config.language
+    } else {
+        Language::EnUs
+    };
+    let title = i18n::text(language, i18n::Key::Title);
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         viewport: egui::ViewportBuilder::default()
@@ -41,13 +55,16 @@ fn main() -> eframe::Result {
                 .wgpu_render_state
                 .as_ref()
                 .map_or(8192, |state| state.device.limits().max_texture_dimension_2d);
-            Ok(Box::new(Viewrs::new(
+            persistence.attach(cc.egui_ctx.clone());
+            let mut app = Viewrs::new(
                 config,
                 has_chinese,
                 paths,
                 cc.egui_ctx.clone(),
                 max_dimension,
-            )?))
+            )?;
+            app.attach_persistence(persistence);
+            Ok(Box::new(app))
         }),
     )
 }

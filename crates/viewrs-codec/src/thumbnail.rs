@@ -7,6 +7,7 @@ use crate::{
 use std::{
     collections::VecDeque,
     fs,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread::{self, JoinHandle},
@@ -166,6 +167,7 @@ struct Shared {
 
 pub struct ThumbnailPool {
     shared: Arc<Shared>,
+    worker_id: thread::ThreadId,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -175,6 +177,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl ThumbnailPool {
     pub fn new(config: ThumbnailPoolConfig) -> Result<Self, DecodeError> {
+        Self::new_with_on_event(config, None)
+    }
+
+    /// Called after each event is queued, outside the pool lock.
+    pub fn new_with_on_event(
+        config: ThumbnailPoolConfig,
+        on_event: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Result<Self, DecodeError> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 last_id: 0,
@@ -191,10 +201,11 @@ impl ThumbnailPool {
         let tasks = shared.clone();
         let worker = thread::Builder::new()
             .name("viewrs-thumbnail".into())
-            .spawn(move || tasks.run())
+            .spawn(move || tasks.run(on_event))
             .map_err(|source| DecodeError::Io { path: None, source })?;
         Ok(Self {
             shared,
+            worker_id: worker.thread().id(),
             worker: Mutex::new(Some(worker)),
         })
     }
@@ -262,6 +273,9 @@ impl ThumbnailPool {
         }
         self.shared.work.notify_all();
         self.shared.available.notify_all();
+        if self.worker_id == thread::current().id() {
+            return;
+        }
         let mut worker = lock(&self.worker);
         if let Some(handle) = worker.take() {
             let _ = handle.join();
@@ -293,7 +307,7 @@ impl Shared {
         Some(job)
     }
 
-    fn run(&self) {
+    fn run(&self, on_event: Option<Arc<dyn Fn() + Send + Sync>>) {
         while let Some(job) = self.next() {
             // The extra component is an in-memory cache key only, never a filesystem path.
             let key = job.path.join(job.max_edge.to_string());
@@ -330,6 +344,9 @@ impl Shared {
             state.results.push_back((job.cancel, event));
             drop(state);
             self.available.notify_all();
+            if let Some(callback) = &on_event {
+                let _ = catch_unwind(AssertUnwindSafe(|| callback()));
+            }
             thread::yield_now();
         }
     }
