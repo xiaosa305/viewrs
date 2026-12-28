@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use eframe::egui;
 use viewrs_annotate::{AnnotateCommand, AnnotationDocument};
-use viewrs_codec::DecodedImage;
+use viewrs_codec::{DecodedMedia, ImageFormat};
 use viewrs_core::{CancelToken, Command, CommandStack, ImageSize, RgbaBuffer};
 use viewrs_edit::{EditCommand, EditError};
 
@@ -100,10 +100,10 @@ pub(super) struct WorkingDocument {
 }
 
 impl WorkingDocument {
-    pub fn new(source: &DecodedImage) -> Self {
+    pub fn new(source: &RgbaBuffer) -> Self {
         Self {
             state: DocumentState {
-                pixels: source.as_rgba_buffer().clone(),
+                pixels: source.clone(),
                 annotations: AnnotationDocument::default(),
                 cancel: CancelToken::new(),
             },
@@ -112,8 +112,75 @@ impl WorkingDocument {
     }
 }
 
+pub(super) struct Snapshot {
+    pub media: Arc<DecodedMedia>,
+    pub frame: usize,
+    raster: Option<RgbaBuffer>,
+    size: ImageSize,
+}
+
+impl Snapshot {
+    pub fn new(
+        media: Arc<DecodedMedia>,
+        frame: usize,
+        raster: Option<RgbaBuffer>,
+    ) -> Result<Self, Key> {
+        let size = Self::pixels(&media, frame, raster.as_ref())?.size();
+        Ok(Self {
+            media,
+            frame,
+            raster,
+            size,
+        })
+    }
+
+    fn pixels<'a>(
+        media: &'a DecodedMedia,
+        frame: usize,
+        raster: Option<&'a RgbaBuffer>,
+    ) -> Result<&'a RgbaBuffer, Key> {
+        match media {
+            DecodedMedia::Static(image) => Ok(image.as_rgba_buffer()),
+            DecodedMedia::Animated(animation) => animation
+                .frames
+                .get(frame)
+                .map(|f| &f.buffer)
+                .ok_or(Key::DecodeError),
+            DecodedMedia::Vector(_) => raster.ok_or(Key::DecodeError),
+        }
+    }
+
+    pub fn as_rgba_buffer(&self) -> Result<&RgbaBuffer, Key> {
+        Self::pixels(&self.media, self.frame, self.raster.as_ref())
+    }
+
+    pub fn size(&self) -> ImageSize {
+        self.size
+    }
+
+    pub fn format(&self) -> ImageFormat {
+        match self.media.as_ref() {
+            DecodedMedia::Static(image) => image.format(),
+            DecodedMedia::Animated(animation) => animation.format,
+            DecodedMedia::Vector(_) => ImageFormat::Svg,
+        }
+    }
+
+    pub fn animated(&self) -> bool {
+        matches!(self.media.as_ref(), DecodedMedia::Animated(_))
+    }
+
+    pub fn raw_exif(&self) -> Option<&[u8]> {
+        match self.media.as_ref() {
+            DecodedMedia::Static(image) => image.raw_exif(),
+            DecodedMedia::Animated(animation) => animation.raw_exif.as_deref(),
+            DecodedMedia::Vector(_) => None,
+        }
+    }
+}
+
 pub(super) struct EditSession {
-    pub source: Arc<DecodedImage>,
+    pub source: Arc<Snapshot>,
     pub size: ImageSize,
     pub texture: egui::TextureHandle,
     pub original: egui::TextureHandle,
@@ -124,7 +191,9 @@ pub(super) struct EditSession {
 }
 
 impl EditSession {
-    pub fn new(source: Arc<DecodedImage>, texture: egui::TextureHandle) -> Self {
+    pub fn new(ctx: &egui::Context, (source, pixels): (Snapshot, egui::ColorImage)) -> Self {
+        let texture = load_texture(ctx, pixels);
+        let source = Arc::new(source);
         Self {
             size: source.size(),
             source,

@@ -11,11 +11,11 @@ use viewrs_annotate::{
     AnnotateCommand, AnnotateError, AnnotationDocument, GeometryTransform, RasterFontRef,
     composite_annotations, transform_annotations_with_cancel,
 };
-use viewrs_codec::{DecodedImage, EncodeError, ExifPolicy, ExportOutcome, export_to_path};
+use viewrs_codec::{EncodeError, ExifPolicy, ExportOutcome, export_to_path};
 use viewrs_core::{CancelToken, ImageSize, PixelRect, RgbaBuffer};
 use viewrs_edit::{EditCommand, FlipAxis, PixelRegion, QuarterTurn, ResampleFilter};
 
-use super::document::{DocumentCommand, DocumentState, WorkingDocument};
+use super::document::{DocumentCommand, DocumentState, Snapshot, WorkingDocument};
 use super::export::{ExportRequest, check_target};
 use crate::{i18n::Key, platform::Platform};
 
@@ -121,13 +121,13 @@ fn check_cancel(cancel: &CancelToken) -> Result<(), Key> {
 }
 
 fn compose(
-    source: &DecodedImage,
+    source: &Snapshot,
     work: Option<&WorkingDocument>,
     fonts: &[RasterFontRef],
     cancel: &CancelToken,
 ) -> Result<RgbaBuffer, Key> {
     let empty = AnnotationDocument::default();
-    let (pixels, annotations) = work.map_or((source.as_rgba_buffer(), &empty), |doc| {
+    let (pixels, annotations) = work.map_or((source.as_rgba_buffer()?, &empty), |doc| {
         (&doc.state.pixels, &doc.state.annotations)
     });
     composite_annotations(pixels, annotations, fonts, cancel).map_err(|error| match error {
@@ -140,7 +140,7 @@ fn compose(
 impl Job {
     fn run<P: Platform>(
         self,
-        source_image: &DecodedImage,
+        source_image: &Snapshot,
         working: &mut Option<WorkingDocument>,
         cancel: &CancelToken,
     ) -> Result<JobOutput, Key> {
@@ -165,14 +165,22 @@ impl Job {
                 mut request,
                 fonts,
             } => {
-                if check_target(&source, &mut request).map_err(|_| Key::InvalidPath)? {
+                let confirm = check_target(&source, &mut request).map_err(|_| Key::InvalidPath)?;
+                if source_image.animated() && request.original {
+                    return Err(Key::AnimationProtected);
+                }
+                if confirm {
                     check_cancel(cancel)?;
                     return Ok(JobOutput::Confirm(request));
                 }
                 let pixels = compose(source_image, working.as_ref(), &fonts, cancel)?;
                 check_cancel(cancel)?;
                 // 合成可能耗时较长。再次确认目标没有在此期间变成原图或其他现有文件。
-                if check_target(&source, &mut request).map_err(|_| Key::InvalidPath)? {
+                let confirm = check_target(&source, &mut request).map_err(|_| Key::InvalidPath)?;
+                if source_image.animated() && request.original {
+                    return Err(Key::AnimationProtected);
+                }
+                if confirm {
                     check_cancel(cancel)?;
                     return Ok(JobOutput::Confirm(request));
                 }
@@ -195,7 +203,8 @@ impl Job {
                 Ok(JobOutput::Saved(outcome))
             }
             Self::Prepare => {
-                working.get_or_insert_with(|| WorkingDocument::new(source_image));
+                let pixels = source_image.as_rgba_buffer()?;
+                working.get_or_insert_with(|| WorkingDocument::new(pixels));
                 check_cancel(cancel)?;
                 Ok(JobOutput::Prepared)
             }
@@ -210,8 +219,9 @@ impl Job {
                 Ok(display_pixels(&state.pixels))
             }
             Self::Edit(request) => {
+                let pixels = source_image.as_rgba_buffer()?;
                 let WorkingDocument { state, history } =
-                    working.get_or_insert_with(|| WorkingDocument::new(source_image));
+                    working.get_or_insert_with(|| WorkingDocument::new(pixels));
                 state.cancel = cancel.clone();
                 check_cancel(cancel)?;
                 let prepared = request.prepare(state, cancel);
@@ -256,7 +266,7 @@ impl Worker {
     pub fn start(
         &mut self,
         ctx: egui::Context,
-        source: Arc<DecodedImage>,
+        source: Arc<Snapshot>,
         working: &mut Option<WorkingDocument>,
         job: Job,
     ) -> Result<(), Key> {
@@ -359,6 +369,12 @@ mod tests {
         let bytes = std::fs::read(&source).unwrap();
         let cancel = CancelToken::new();
         let image = decode_bytes(&bytes, None, &Default::default(), &cancel).unwrap();
+        let image = Snapshot::new(
+            Arc::new(viewrs_codec::DecodedMedia::Static(Arc::new(image))),
+            0,
+            None,
+        )
+        .unwrap();
         let mut work = None;
         let export = |path| Job::Export {
             source: source.clone(),

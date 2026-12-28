@@ -275,3 +275,35 @@ fn drop_joins_worker_with_pending_jobs() {
     drop(pool);
     assert!(weak.upgrade().is_none());
 }
+
+#[test]
+fn callback_can_collect_published_result_and_stop_worker() {
+    let sample = Sample::new("pbm", b"P1\n1 1\n0\n");
+    let weak = Arc::new(Mutex::new(std::sync::Weak::<ThumbnailPool>::new()));
+    let callback_pool = weak.clone();
+    let (send, receive) = std::sync::mpsc::channel();
+    let pool = Arc::new(
+        ThumbnailPool::new_with_on_event(
+            Default::default(),
+            Some(Arc::new(move || {
+                let pool = lock(&callback_pool).upgrade().unwrap();
+                let event = pool.try_recv();
+                pool.shutdown();
+                send.send(event).unwrap();
+            })),
+        )
+        .unwrap(),
+    );
+    *lock(&weak) = Arc::downgrade(&pool);
+    let id = pool
+        .submit(sample.0.clone(), 1, CancelToken::new())
+        .unwrap();
+    let event = receive
+        .recv_timeout(Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.request_id, id);
+    assert!(event.result.is_ok());
+    pool.shutdown();
+    assert!(pool.recv().is_none());
+}

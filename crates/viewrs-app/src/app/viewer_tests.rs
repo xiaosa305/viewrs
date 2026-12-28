@@ -105,7 +105,7 @@ fn stale_events_are_ignored_and_preloading_waits_for_both_results() {
         let old = viewer.scan_cancel.clone().unwrap();
         let old_gen = viewer.open_gen;
         viewer.handle_open(old_gen, OpenEvent::TargetFile(other.clone()));
-        let stale = viewer.decode_pool.recv().unwrap();
+        let stale = viewer.decode_pool.recv_media().unwrap();
         let stale_id = stale.request_id();
         viewer.open(vec![path.clone()]);
         assert!(old.is_cancelled());
@@ -116,22 +116,22 @@ fn stale_events_are_ignored_and_preloading_waits_for_both_results() {
         let active = viewer.active_decode.unwrap();
         for event in [
             stale,
-            DecodeEvent::Cancelled {
+            MediaDecodeEvent::Cancelled {
                 request_id: stale_id,
                 path: other.clone(),
             },
-            DecodeEvent::Failed {
+            MediaDecodeEvent::Failed {
                 request_id: stale_id,
                 path: other.clone(),
                 error: DecodeError::UnsupportedFormat,
             },
         ] {
-            assert!(!viewer.handle_decode(&ctx, event));
+            viewer.handle_decode(event);
             assert_eq!(viewer.active_decode, Some(active));
             assert_eq!(viewer.error, None);
         }
         let event = loop {
-            let event = viewer.decode_pool.recv().unwrap();
+            let event = viewer.decode_pool.recv_media().unwrap();
             if event.request_id() == active {
                 break event;
             }
@@ -146,7 +146,12 @@ fn stale_events_are_ignored_and_preloading_waits_for_both_results() {
             viewer.handle_open(generation, index());
         }
         assert!(viewer.preloads.is_empty());
-        assert!(viewer.handle_decode(&ctx, event));
+        viewer.handle_decode(event);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !viewer.poll_opening(&ctx) {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
         if !index_first {
             assert!(viewer.preloads.is_empty());
             viewer.handle_open(generation, index());

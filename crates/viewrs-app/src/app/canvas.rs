@@ -240,6 +240,29 @@ pub(super) struct Canvas {
 }
 
 impl Canvas {
+    pub fn rebase(&mut self, old: ImageSize, new: ImageSize) {
+        if old == new {
+            return;
+        }
+        if let Some(view) = &mut self.view {
+            let ratio = if old.width >= old.height {
+                f64::from(old.width) / f64::from(new.width)
+            } else {
+                f64::from(old.height) / f64::from(new.height)
+            };
+            let offset = view.transform.offset();
+            view.transform.zoom_at(
+                ScreenPoint {
+                    x: offset.x,
+                    y: offset.y,
+                },
+                ratio,
+            );
+            view.transform.clamp_pan(new, view.viewport);
+            view.mode = Mode::Free;
+        }
+    }
+
     pub fn paint(
         &mut self,
         ui: &mut egui::Ui,
@@ -274,7 +297,11 @@ impl Canvas {
         view.resize(image.size, viewport, ppp);
         let (size, texture, transform) = if compare {
             view.drag = None;
-            let size = image.source.size();
+            let size = if image.texture.id() == image.original.id() {
+                image.size
+            } else {
+                image.source.size()
+            };
             let transform = if image.size == size {
                 view.transform
             } else {
@@ -417,6 +444,41 @@ mod tests {
             assert!(((bounds.max.x - bounds.min.x) * ppp - 100.0).abs() < 1e-9);
             view.zoom(image, egui::vec2(320.0, 240.0), 2.0);
             assert!((view.transform.scale() * ppp - 2.0).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn svg_freeze_and_resume_preserve_panned_bounds() {
+        let intrinsic = ImageSize {
+            width: 1000,
+            height: 1000,
+        };
+        let bitmap = ImageSize {
+            width: 4000,
+            height: 4000,
+        };
+        let viewport = ViewportSize {
+            width: 1000.,
+            height: 1000.,
+        };
+        let mut view = View::fit(intrinsic, viewport, 1.).unwrap();
+        view.zoom(intrinsic, egui::vec2(500., 300.), 4.);
+        let bounds = view.transform.image_bounds_in_screen(intrinsic);
+        let mut canvas = Canvas {
+            view: Some(view),
+            ..Default::default()
+        };
+        for (old, new) in [(intrinsic, bitmap), (bitmap, intrinsic)] {
+            canvas.rebase(old, new);
+            assert_eq!(
+                canvas
+                    .view
+                    .as_ref()
+                    .unwrap()
+                    .transform
+                    .image_bounds_in_screen(new),
+                bounds
+            );
         }
     }
 

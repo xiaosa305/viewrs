@@ -2,23 +2,30 @@ use std::{path::PathBuf, sync::Arc};
 
 use eframe::egui::{self, Key as InputKey};
 use viewrs_codec::{
-    CancelToken, DecodeError, DecodeEvent, DecodePool, DecodePoolConfig, DecodeRequestId,
+    CancelToken, DecodeError, DecodePool, DecodePoolConfig, DecodeRequestId, DecodedMedia,
+    MediaDecodeEvent,
 };
 use viewrs_core::{DirectoryIndex, WrapMode};
 
-use super::document::{EditSession, load_texture};
+use super::document::EditSession;
 use super::scan::{self, OpenEvent, Scanner};
+use super::{media::Playback, raster::Raster};
 use crate::i18n::Key;
 
 pub(super) struct LoadedImage {
     pub path: PathBuf,
     pub session: EditSession,
     directory: Option<DirectoryIndex>,
+    pub playback: Playback,
+    pub frozen: bool,
+    pub committed: bool,
 }
 
 pub(super) struct Viewer {
     pub current_image: Option<LoadedImage>,
     pub error: Option<Key>,
+    pub raster: Raster,
+    opening: Option<PathBuf>,
     scanner: Scanner,
     open_gen: u64,
     scan_cancel: Option<CancelToken>,
@@ -44,6 +51,8 @@ impl Viewer {
         Ok(Self {
             current_image: None,
             error: None,
+            raster: Raster::new(config.limits, wake.clone())?,
+            opening: None,
             decode_pool: DecodePool::new(config)?,
             scanner: Scanner::new(wake)?,
             open_gen: 0,
@@ -74,6 +83,9 @@ impl Viewer {
     }
 
     fn cancel_pending(&mut self) {
+        self.decode_pool.cancel_current();
+        self.raster.cancel();
+        self.opening = None;
         if let Some(token) = self.scan_cancel.take() {
             token.cancel();
         }
@@ -135,7 +147,7 @@ impl Viewer {
             return;
         }
         self.pending_position = Some(target);
-        self.active_decode = Some(self.decode_pool.request_current(path));
+        self.active_decode = Some(self.decode_pool.request_current_media(path));
     }
 
     fn preload(&mut self) {
@@ -155,7 +167,8 @@ impl Viewer {
                 continue;
             }
             let token = CancelToken::new();
-            self.decode_pool.submit(path.to_owned(), token.clone());
+            self.decode_pool
+                .submit_media(path.to_owned(), token.clone());
             self.preloads.push(token);
             previous = Some(path);
         }
@@ -165,11 +178,21 @@ impl Viewer {
         while let Ok((generation, event)) = self.scanner.events.try_recv() {
             self.handle_open(generation, event);
         }
-        let mut replaced = false;
-        while let Some(event) = self.decode_pool.try_recv() {
-            replaced |= self.handle_decode(ctx, event);
+        while let Some(event) = self.decode_pool.try_recv_media() {
+            self.handle_decode(event);
         }
-        replaced
+        self.poll_opening(ctx)
+    }
+
+    fn poll_opening(&mut self, ctx: &egui::Context) -> bool {
+        if self.opening.is_some()
+            && let Some(result) = self.raster.poll()
+            && let Some(path) = self.opening.take()
+        {
+            self.active_decode = None;
+            return self.install(ctx, path, result);
+        }
+        false
     }
 
     fn handle_open(&mut self, generation: u64, event: OpenEvent) {
@@ -178,12 +201,13 @@ impl Viewer {
         }
         match event {
             OpenEvent::TargetFile(path) => {
-                self.active_decode = Some(self.decode_pool.request_current(path));
+                self.active_decode = Some(self.decode_pool.request_current_media(path));
             }
             OpenEvent::Directory(directory) => {
                 self.scan_cancel = None;
                 if let Some(path) = directory.current() {
-                    self.active_decode = Some(self.decode_pool.request_current(path.to_owned()));
+                    self.active_decode =
+                        Some(self.decode_pool.request_current_media(path.to_owned()));
                     self.pending_directory = Some(Ok(directory));
                 } else {
                     self.error = Some(Key::NoImages);
@@ -217,39 +241,25 @@ impl Viewer {
         }
     }
 
-    fn handle_decode(&mut self, ctx: &egui::Context, event: DecodeEvent) -> bool {
+    fn handle_decode(&mut self, event: MediaDecodeEvent) {
         if Some(event.request_id()) != self.active_decode {
-            return false;
+            return;
         }
-        self.active_decode = None;
         match event {
-            DecodeEvent::Ready { path, image, .. } => {
-                let pixels = egui::ColorImage::from_rgba_unmultiplied(
-                    [image.width() as usize, image.height() as usize],
-                    image.rgba8(),
-                );
-                let texture = load_texture(ctx, pixels);
-                if let Some(position) = self.pending_position.take()
-                    && let Some(mut directory) = self
-                        .current_image
-                        .as_mut()
-                        .and_then(|image| image.directory.take())
-                {
-                    directory.select_index(position);
-                    self.pending_directory = Some(Ok(directory));
+            MediaDecodeEvent::Ready { path, media, .. } => {
+                let size = match media.as_ref() {
+                    DecodedMedia::Vector(svg) => Some(self.raster.target(svg.size(), 1.)),
+                    _ => None,
+                };
+                match self.raster.start(media, size, 0) {
+                    Ok(()) => self.opening = Some(path),
+                    Err(error) => {
+                        self.cancel_pending();
+                        self.error = Some(error);
+                    }
                 }
-                self.current_image = Some(LoadedImage {
-                    path,
-                    session: EditSession::new(image, texture),
-                    directory: None,
-                });
-                self.error = None;
-                if let Some(result) = self.pending_directory.take() {
-                    self.attach_directory(result);
-                }
-                true
             }
-            DecodeEvent::Failed { error, .. } => {
+            MediaDecodeEvent::Failed { error, .. } => {
                 self.cancel_pending();
                 self.error = Some(match error {
                     DecodeError::Io { source, .. } => scan::io_message(source),
@@ -257,16 +267,56 @@ impl Viewer {
                     DecodeError::LimitExceeded => Key::TooLarge,
                     _ => Key::DecodeError,
                 });
-                false
             }
-            DecodeEvent::Cancelled { .. } => {
+            MediaDecodeEvent::Cancelled { .. } => {
                 self.cancel_pending();
-                false
             }
         }
     }
 
+    fn install(
+        &mut self,
+        ctx: &egui::Context,
+        path: PathBuf,
+        source: Result<super::raster::Prepared, Key>,
+    ) -> bool {
+        let mut session = match source.map(|s| EditSession::new(ctx, s)) {
+            Ok(session) => session,
+            Err(error) => {
+                self.cancel_pending();
+                self.error = Some(error);
+                return false;
+            }
+        };
+        if let DecodedMedia::Vector(svg) = session.source.media.as_ref() {
+            session.size = svg.size();
+        }
+        if let Some(position) = self.pending_position.take()
+            && let Some(mut directory) = self
+                .current_image
+                .as_mut()
+                .and_then(|image| image.directory.take())
+        {
+            directory.select_index(position);
+            self.pending_directory = Some(Ok(directory));
+        }
+        self.current_image = Some(LoadedImage {
+            path,
+            session,
+            playback: Playback::default(),
+            frozen: false,
+            committed: false,
+            directory: None,
+        });
+        self.error = None;
+        if let Some(result) = self.pending_directory.take() {
+            self.attach_directory(result);
+        }
+        true
+    }
+
     pub fn shutdown(&mut self) {
+        self.raster.shutdown();
         self.cancel_pending();
         self.current_image = None;
         self.decode_pool.shutdown();

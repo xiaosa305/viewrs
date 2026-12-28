@@ -59,6 +59,7 @@ pub(super) struct ExportDialog {
     preserve: bool,
     confirmation: Option<ExportRequest>,
     focus_cancel: bool,
+    pub animated: bool,
 }
 
 impl ExportDialog {
@@ -79,6 +80,7 @@ impl ExportDialog {
             preserve: false,
             confirmation: None,
             focus_cancel: false,
+            animated: false,
         }
     }
 
@@ -198,6 +200,9 @@ impl ExportDialog {
                             ui.selectable_value(&mut self.black, true, label(Key::Black));
                         });
                     }
+                    if self.animated {
+                        ui.label(label(Key::CurrentFrameOnly));
+                    }
                     ui.checkbox(&mut self.preserve, label(Key::PreserveExif));
                     let name = ui.label(label(Key::Destination));
                     let mut path = self.path.to_string_lossy().into_owned();
@@ -224,7 +229,7 @@ impl ExportDialog {
                         }
                         if ui
                             .add_enabled(
-                                matches_format(&self.source, format),
+                                !self.animated && matches_format(&self.source, format),
                                 egui::Button::new(label(Key::OverwriteSource)),
                             )
                             .clicked()

@@ -16,6 +16,7 @@ impl Viewrs {
         {
             return;
         }
+        self.cancel_snapshot();
         self.commit_text(ctx);
         self.annotation.cancel_drag();
         if let Some(session) = self.session() {

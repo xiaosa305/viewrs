@@ -11,6 +11,13 @@ impl Viewrs {
     }
 
     pub(super) fn set_annotating(&mut self, ctx: &egui::Context, enabled: bool) {
+        if enabled && self.needs_snapshot(ctx) {
+            self.defer_snapshot(ctx, super::media::SnapshotAction::Annotate);
+            return;
+        }
+        if enabled {
+            self.freeze_media();
+        }
         self.commit_text(ctx);
         self.annotation.cancel_drag();
         self.pixel = Default::default();

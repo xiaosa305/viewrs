@@ -4,9 +4,11 @@ mod canvas;
 mod document;
 mod export;
 mod guard;
+mod media;
 mod output;
 mod pixel;
 mod preview;
+mod raster;
 mod scan;
 mod viewer;
 mod worker;
@@ -44,6 +46,7 @@ pub struct Viewrs {
     close_after_text: bool,
     export: Option<export::ExportDialog>,
     comparing: bool,
+    snapshot_action: Option<media::SnapshotAction>,
     notice: Option<(Key, f64)>,
 }
 
@@ -64,6 +67,7 @@ impl Viewrs {
             close_after_text: false,
             export: None,
             comparing: false,
+            snapshot_action: None,
             notice: None,
             first_frame: None,
             viewer: Viewer::new(ctx, max_dimension)?,
@@ -102,6 +106,7 @@ impl Viewrs {
 
     fn editable(&self) -> bool {
         self.pending.is_none()
+            && self.snapshot_action.is_none()
             && self.export.is_none()
             && !self.pixel.modal()
             && !self.viewer.loading()
@@ -121,6 +126,11 @@ impl Viewrs {
             self.viewer.error = Some(Key::InvalidSize);
             return;
         }
+        if self.needs_snapshot(ctx) {
+            self.defer_snapshot(ctx, media::SnapshotAction::Edit(request));
+            return;
+        }
+        self.freeze_media();
         let geometry = !matches!(&request, EditRequest::Mosaic(..) | EditRequest::Blur(..));
         if let Some(image) = &mut self.viewer.current_image {
             self.viewer.error = image.session.start(ctx, Job::Edit(request)).err();
@@ -212,6 +222,7 @@ impl Viewrs {
                     self.annotate(ctx, command);
                 }
             }
+            Escape if self.snapshot_action.is_some() => self.cancel_snapshot(),
             Escape if self.busy() => {
                 if let Some(session) = self.session() {
                     session.worker.cancel();
@@ -284,6 +295,9 @@ impl Viewrs {
                             self.history(ui.ctx(), redo);
                         }
                     }
+                    if self.snapshot_action.is_some() && ui.button(label(Key::Cancel)).clicked() {
+                        self.cancel_snapshot();
+                    }
                     if let Some(session) = self.session()
                         && session.worker.busy()
                         && ui.button(label(Key::Cancel)).clicked()
@@ -338,6 +352,7 @@ impl Viewrs {
                     self.switch_language();
                 }
             });
+            self.playback_bar(ui);
             if let Some(size) = self.session().map(|session| session.size) {
                 let ready = self.editable();
                 ui.add_enabled_ui(ready, |ui| {
@@ -349,6 +364,11 @@ impl Viewrs {
                         Self::tool_row(ui, "pixel", |ui| self.pixel.toolbar(ui, language, size));
                     if let Some(request) = request {
                         self.edit(ui.ctx(), request);
+                    } else if (self.pixel.active() || self.pixel.modal())
+                        && self.needs_snapshot(ui.ctx())
+                    {
+                        let tools = std::mem::take(&mut self.pixel);
+                        self.defer_snapshot(ui.ctx(), media::SnapshotAction::Tools(tools));
                     } else if self.pixel.active()
                         && let Some(request) = Self::tool_row(ui, "pixel-parameters", |ui| {
                             self.pixel.parameters(ui, language, size)
@@ -382,7 +402,7 @@ impl Viewrs {
         };
         let message = if self.comparing {
             Some(Key::Comparing)
-        } else if self.busy() {
+        } else if self.busy() || self.snapshot_action.is_some() {
             Some(Key::Busy)
         } else if self.viewer.loading() {
             Some(Key::Loading)
@@ -530,6 +550,7 @@ impl Viewrs {
         if !self.fullscreen {
             self.toolbar(ui, &mut action);
         }
+        self.update_media(&ctx);
         self.sync_title(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -537,6 +558,7 @@ impl Viewrs {
                 if popup
                     || egui::Popup::is_any_open(&ctx)
                     || self.pixel.modal()
+                    || self.snapshot_action.is_some()
                     || self.export.is_some()
                 {
                     ui.disable();
@@ -577,6 +599,7 @@ impl Viewrs {
                 }
                 self.status(ui, canvas);
             });
+        self.refresh_svg(&ctx);
         if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,

@@ -11,22 +11,32 @@ impl Viewrs {
         if self.busy() || self.viewer.loading() || self.export.is_some() || self.pixel.modal() {
             return;
         }
+        if self.snapshot_action.is_some() {
+            return;
+        }
+        if self.needs_snapshot(ctx) {
+            self.defer_snapshot(ctx, super::media::SnapshotAction::Export);
+            return;
+        }
         self.commit_text(ctx);
         self.annotation.cancel_drag();
         self.pixel.cancel_drag();
         if let Some(image) = &self.viewer.current_image {
             self.viewer.error = None;
             self.notice = None;
-            self.export = Some(ExportDialog::new(
-                &image.path,
-                image.session.source.format(),
-            ));
+            let mut dialog = ExportDialog::new(&image.path, image.session.source.format());
+            dialog.animated = image.session.source.animated();
+            self.export = Some(dialog);
             ctx.request_repaint();
         }
     }
 
     pub(super) fn copy_image(&mut self, ctx: &egui::Context) {
         if !self.editable() {
+            return;
+        }
+        if self.needs_snapshot(ctx) {
+            self.defer_snapshot(ctx, super::media::SnapshotAction::Copy);
             return;
         }
         self.commit_text(ctx);
@@ -115,6 +125,7 @@ impl Viewrs {
         self.viewer.error = None;
         match result {
             Ok(JobOutput::Pixels(pixels)) => {
+                image.committed = true;
                 if let Some(work) = &image.session.working {
                     let size = work.state.pixels.size();
                     if image.session.size != size {

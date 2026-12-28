@@ -1326,7 +1326,7 @@ fn confirmed_overwrite_keeps_opening_reference_and_reversible_working_document()
     settle_job(&ctx, &mut app);
     assert!(!app.dirty() && app.export.is_none());
     let session = app.session().unwrap();
-    assert_eq!(session.source.as_rgba_buffer(), &pixels);
+    assert_eq!(session.source.as_rgba_buffer().unwrap(), &pixels);
     assert_eq!(session.original.id(), original);
     assert!(session.can_undo());
     let saved =
@@ -1393,4 +1393,123 @@ fn close_during_resize_can_save_the_dirty_image_before_exiting() {
     }
     assert!(!app.dirty() && app.pending.is_none());
     assert!(album.0.join("1-edited.png").is_file());
+}
+
+fn loaded_media(ctx: &egui::Context, path: PathBuf) -> Viewrs {
+    let mut app = Viewrs::new(AppConfig::default(), true, vec![path], ctx.clone(), 8192).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.session().is_none() || app.viewer.loading() {
+        frame(ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline, "{:?}", app.viewer.error);
+    }
+    app
+}
+
+#[test]
+fn animated_frame_is_frozen_for_annotation_and_protected_on_export_then_released() {
+    let album = Album::new();
+    let path = album.0.join("anim.gif");
+    let mut gif = b"GIF89a\x01\0\x01\0\x80\0\0\xff\0\0\0\0\xff".to_vec();
+    for code in [0x44, 0x4c] {
+        gif.extend_from_slice(b"\x21\xf9\x04\0\xff\0\0\0\x2c\0\0\0\0\x01\0\x01\0\0\x02\x02");
+        gif.extend([code, 1, 0]);
+    }
+    gif.push(0x3b);
+    fs::write(&path, &gif).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = loaded_media(&ctx, path.clone());
+    assert!(app.session().unwrap().source.animated());
+    click_tool(&ctx, &mut app, Key::NextFrame);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.session().unwrap().source.frame != 1 {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    app.set_annotating(&ctx, true);
+    settle_job(&ctx, &mut app);
+    assert!(app.viewer.current_image.as_ref().unwrap().frozen);
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .state
+            .pixels
+            .as_bytes(),
+        &[0, 0, 255, 255]
+    );
+    app.set_annotating(&ctx, false);
+    frame(&ctx, &mut app, None, false);
+    assert!(!app.viewer.current_image.as_ref().unwrap().frozen);
+    let alias = album.0.join(".").join("anim.gif");
+    app.viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .start(
+            &ctx,
+            Job::Export {
+                source: path.clone(),
+                request: export::ExportRequest::new(alias, Default::default()),
+                fonts: Default::default(),
+            },
+        )
+        .unwrap();
+    settle_job(&ctx, &mut app);
+    assert_eq!(app.viewer.error, Some(Key::AnimationProtected));
+    assert_eq!(fs::read(&path).unwrap(), gif);
+    let old = std::sync::Arc::downgrade(&app.session().unwrap().source);
+    app.request(&ctx, PendingAction::Open(vec![album.image("still.pbm")]));
+    while app.viewer.loading() {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    assert!(old.upgrade().is_none());
+    assert!(!app.session().unwrap().source.animated());
+    app.viewer.shutdown();
+}
+
+#[test]
+fn svg_edit_skips_debounce_and_uses_latest_bitmap_until_after_undo() {
+    let album = Album::new();
+    let path = album.0.join("drawing.svg");
+    fs::write(&path,br#"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20"/></svg>"#).unwrap();
+    let ctx = egui::Context::default();
+    let mut app = loaded_media(&ctx, path);
+    frame(&ctx, &mut app, Some(InputKey::Plus), false);
+    assert!(app.needs_snapshot(&ctx));
+    app.open_export(&ctx);
+    assert!(app.snapshot_action.is_some());
+    app.cancel_snapshot();
+    assert!(app.export.is_none());
+    app.edit(&ctx, EditRequest::Rotate(viewrs_edit::QuarterTurn::Cw90));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.snapshot_action.is_some() || app.busy() {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    let session = app.session().unwrap();
+    assert_eq!(
+        session.source.size(),
+        viewrs_core::ImageSize {
+            width: 48,
+            height: 24
+        }
+    );
+    assert_eq!(
+        session.size,
+        viewrs_core::ImageSize {
+            width: 24,
+            height: 48
+        }
+    );
+    app.history(&ctx, false);
+    settle_job(&ctx, &mut app);
+    frame(&ctx, &mut app, Some(InputKey::Plus), false);
+    assert!(app.viewer.current_image.as_ref().unwrap().frozen);
+    assert!(app.session().unwrap().can_redo());
+    assert!(!app.needs_snapshot(&ctx));
+    app.viewer.shutdown();
 }
