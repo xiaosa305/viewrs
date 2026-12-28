@@ -52,7 +52,13 @@ pub fn decode_bytes(
     cancel: &CancelToken,
 ) -> Result<DecodedImage, DecodeError> {
     let format = detect_format(bytes, hint_format, limits, cancel)?;
-    let mut reader = ImageReader::with_format(Cursor::new(bytes), format.format());
+    let native = match format {
+        ImageFormat::Avif => return guarded_decode(|| crate::avif::decode(bytes, limits, cancel)),
+        ImageFormat::Jxl => return guarded_decode(|| crate::jxl::decode(bytes, limits, cancel)),
+        ImageFormat::Svg => return crate::svg::decode(bytes, limits, cancel),
+        _ => format.format().ok_or(DecodeError::UnsupportedFormat)?,
+    };
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), native);
     reader.limits(image_limits(limits));
     let mut decoder = reader.into_decoder().map_err(decode_error)?;
     check_cancelled(cancel)?;
@@ -105,6 +111,21 @@ pub(crate) fn detect_format(
     if bytes.len() as u64 > limits.max_alloc_bytes {
         return Err(DecodeError::LimitExceeded);
     }
+    if matches!(bytes.get(4..12), Some(b"ftypavif" | b"ftypavis")) {
+        return Ok(ImageFormat::Avif);
+    }
+    if bytes.starts_with(b"\xff\x0a") || bytes.starts_with(b"\0\0\0\x0cJXL ") {
+        return Ok(ImageFormat::Jxl);
+    }
+    let xml = bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(bytes)
+        .trim_ascii_start();
+    if xml.starts_with(b"<svg")
+        || (xml.starts_with(b"<?xml") && xml.windows(4).any(|part| part == b"<svg"))
+    {
+        return Ok(ImageFormat::Svg);
+    }
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|source| DecodeError::Io { path: None, source })?;
@@ -147,4 +168,31 @@ pub(crate) fn decode_error(error: ImageError) -> DecodeError {
         ImageError::Limits(_) => DecodeError::LimitExceeded,
         _ => DecodeError::DecodeFailed(error.to_string()),
     }
+}
+
+// Isolate third-party parser/render panics from worker threads on malformed data.
+pub(crate) fn guarded_decode<T>(
+    decode: impl FnOnce() -> Result<T, DecodeError> + std::panic::UnwindSafe,
+) -> Result<T, DecodeError> {
+    std::panic::catch_unwind(decode)
+        .map_err(|_| DecodeError::DecodeFailed("decoder rejected malformed data".into()))?
+}
+
+pub(crate) fn unpremultiply(rgba: &mut [u8], cancel: &CancelToken) -> Result<(), DecodeError> {
+    for chunk in rgba.chunks_mut(64 * 1024) {
+        check_cancelled(cancel)?;
+        for pixel in chunk.as_chunks_mut::<4>().0 {
+            match pixel[3] {
+                0 => pixel.fill(0),
+                255 => {}
+                alpha => {
+                    let a = u16::from(alpha);
+                    for channel in &mut pixel[..3] {
+                        *channel = ((u16::from(*channel) * 255 + a / 2) / a).min(255) as u8;
+                    }
+                }
+            }
+        }
+    }
+    check_cancelled(cancel)
 }

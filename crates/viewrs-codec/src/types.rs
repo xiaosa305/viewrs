@@ -15,12 +15,21 @@ pub enum ImageFormat {
     Qoi,
     Gif,
     WebP,
+    Svg,
+    Avif,
+    Jxl,
 }
 
 impl ImageFormat {
     pub fn from_extension(extension: &str) -> Option<Self> {
         if !viewrs_core::is_supported_image_extension(extension) {
             return None;
+        }
+        if extension.eq_ignore_ascii_case("svg") {
+            return Some(Self::Svg);
+        }
+        if extension.eq_ignore_ascii_case("jxl") {
+            return Some(Self::Jxl);
         }
         Self::from_format(Format::from_extension(extension)?)
     }
@@ -37,12 +46,13 @@ impl ImageFormat {
             Format::Qoi => Self::Qoi,
             Format::Gif => Self::Gif,
             Format::WebP => Self::WebP,
+            Format::Avif => Self::Avif,
             _ => return None,
         })
     }
 
-    pub(crate) fn format(self) -> Format {
-        match self {
+    pub(crate) fn format(self) -> Option<Format> {
+        Some(match self {
             Self::Jpeg => Format::Jpeg,
             Self::Png => Format::Png,
             Self::Bmp => Format::Bmp,
@@ -53,7 +63,8 @@ impl ImageFormat {
             Self::Qoi => Format::Qoi,
             Self::Gif => Format::Gif,
             Self::WebP => Format::WebP,
-        }
+            Self::Avif | Self::Svg | Self::Jxl => return None,
+        })
     }
 }
 

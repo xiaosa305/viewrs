@@ -62,6 +62,7 @@ impl DecodedAnimation {
 pub enum DecodedMedia {
     Static(Arc<DecodedImage>),
     Animated(DecodedAnimation),
+    Vector(crate::VectorImage),
 }
 
 impl DecodedMedia {
@@ -75,6 +76,7 @@ impl DecodedMedia {
                 .byte_size()
                 .checked_add(image.raw_exif().map_or(0, <[u8]>::len)),
             Self::Animated(animation) => animation.checked_byte_size(),
+            Self::Vector(vector) => Some(vector.byte_size()),
         }
     }
 }
@@ -97,6 +99,9 @@ pub fn decode_media_bytes(
     let format = detect_format(bytes, hint_format, limits, cancel)?;
     let input = Cursor::new(bytes);
     match format {
+        ImageFormat::Svg => {
+            return crate::VectorImage::parse(bytes, limits, cancel).map(DecodedMedia::Vector);
+        }
         ImageFormat::Gif => {
             let mut decoder = GifDecoder::new(input).map_err(decode_error)?;
             let (count, plays) = layout::gif(bytes, limits, cancel)?;

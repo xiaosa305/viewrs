@@ -1,12 +1,15 @@
 //! 图片编解码与缓存。
 
+mod avif;
 mod cache;
 mod cancel;
 mod decode;
 mod encode;
+mod jxl;
 mod media;
 mod pool;
 mod save;
+mod svg;
 mod types;
 
 pub use cache::{CacheStats, FileStamp, ImageCache};
@@ -21,6 +24,7 @@ pub use media::{
 };
 pub use pool::{DecodeEvent, DecodePool, DecodePoolConfig};
 pub use save::export_to_path;
+pub use svg::VectorImage;
 pub use types::{
     DecodeError, DecodeLimits, DecodeRequestId, DecodedImage, ExifOrientation, ImageFormat,
 };

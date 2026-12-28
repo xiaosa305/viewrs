@@ -99,7 +99,7 @@ fn supported_formats_and_magic_before_extension() {
             64,
             if format == ImageFormat::Png { 45 } else { 255 },
         ];
-        let bytes = encode(solid(color).into(), format.format());
+        let bytes = encode(solid(color).into(), format.format().unwrap());
         let sample = Sample::new(
             if format == ImageFormat::Png {
                 "jpg"
@@ -116,7 +116,7 @@ fn supported_formats_and_magic_before_extension() {
         assert_eq!(decoded.rgba8(), color.repeat(6));
         assert_eq!(decoded.byte_size(), 24);
     }
-    for ext in ["jfif", "apng", "svg", "avif"] {
+    for ext in ["jfif", "apng", "svgz", "raw"] {
         assert_eq!(ImageFormat::from_extension(ext), None);
     }
 }
@@ -468,4 +468,220 @@ fn rotated_jpeg_keeps_original_exif_for_export_and_cache_accounting() {
     cache.set_max_bytes(bytes - 1);
     assert_eq!(cache.stats().current_bytes, 0);
     assert!(cache.is_empty());
+}
+
+const SVG: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2"><rect width="2" height="2" fill="white" fill-opacity=".5"/></svg>"#;
+
+#[test]
+fn new_format_signatures_override_wrong_hints_and_extensions() {
+    let limits = DecodeLimits::default();
+    let token = CancelToken::new();
+    for (ext, format, magic) in [
+        ("sVg", ImageFormat::Svg, SVG),
+        (
+            "SVG",
+            ImageFormat::Svg,
+            b"\xef\xbb\xbf <?xml version=\"1.0\"?><svg/>",
+        ),
+        ("AvIf", ImageFormat::Avif, b"\0\0\0\x18ftypavif"),
+        ("avif", ImageFormat::Avif, b"\0\0\0\x18ftypavis"),
+        ("jXL", ImageFormat::Jxl, b"\xff\x0a"),
+        ("JXL", ImageFormat::Jxl, b"\0\0\0\x0cJXL "),
+    ] {
+        assert_eq!(ImageFormat::from_extension(ext), Some(format));
+        assert_eq!(
+            crate::decode::detect_format(magic, Some(ImageFormat::Png), &limits, &token).unwrap(),
+            format
+        );
+    }
+    for bad in [&b"<svg invalid"[..], b"\x1f\x8b\0\0"] {
+        assert!(matches!(
+            decode_bytes(bad, Some(ImageFormat::Svg), &limits, &token),
+            Err(DecodeError::DecodeFailed(_))
+        ));
+    }
+}
+
+#[test]
+fn svg_static_and_vector_renders_preserve_straight_alpha_at_multiple_scales() {
+    let limits = DecodeLimits::default();
+    let cancel = CancelToken::new();
+    let image = decode(SVG);
+    assert_eq!(image.format(), ImageFormat::Svg);
+    assert_eq!(image.rgba8(), [255, 255, 255, 128].repeat(4));
+    let media = Arc::new(decode_media_bytes(SVG, None, &limits, &cancel).unwrap());
+    let DecodedMedia::Vector(vector) = media.as_ref() else {
+        panic!()
+    };
+    assert_eq!(vector.size(), image.size());
+    assert_eq!(media.byte_size(), SVG.len());
+    for side in [4, 8] {
+        let target = viewrs_core::ImageSize {
+            width: side,
+            height: side,
+        };
+        let output = vector
+            .rasterize_svg_with_cancel(target, &limits, &cancel)
+            .unwrap();
+        assert_eq!(output.size(), target);
+        assert_eq!(
+            output.as_bytes(),
+            [255, 255, 255, 128].repeat((side * side) as usize)
+        );
+    }
+    let mut cache = ImageCache::new(SVG.len());
+    let stamp = Some(FileStamp {
+        len: SVG.len() as u64,
+        modified: SystemTime::UNIX_EPOCH,
+    });
+    assert!(cache.insert_media("vector".into(), stamp, media.clone()));
+    assert_eq!(cache.stats().current_bytes, SVG.len());
+    let lower_input_limit = DecodeLimits {
+        max_alloc_bytes: SVG.len() as u64 - 1,
+        ..limits
+    };
+    assert!(matches!(
+        vector.rasterize_svg_with_cancel(image.size(), &lower_input_limit, &cancel),
+        Err(DecodeError::LimitExceeded)
+    ));
+    cache.set_max_bytes(SVG.len() - 1);
+    assert!(cache.is_empty());
+    let target = viewrs_core::ImageSize {
+        width: 8,
+        height: 8,
+    };
+    for restricted in [
+        DecodeLimits {
+            max_width: 7,
+            ..limits
+        },
+        DecodeLimits {
+            max_alloc_bytes: 255,
+            ..limits
+        },
+    ] {
+        assert!(matches!(
+            vector.rasterize_svg_with_cancel(target, &restricted, &cancel),
+            Err(DecodeError::LimitExceeded)
+        ));
+    }
+    cancel.cancel();
+    assert!(matches!(
+        vector.rasterize_svg_with_cancel(target, &limits, &cancel),
+        Err(DecodeError::Cancelled)
+    ));
+}
+
+#[test]
+fn svg_ignores_external_and_embedded_images_and_bounds_pattern_tiles() {
+    let child = Sample::new("svg", SVG);
+    let outer = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="2" height="2">
+        <image width="2" height="2" xlink:href="{}"/>
+        <image width="2" height="2" xlink:href="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='2'%20height='2'%3E%3Crect%20width='2'%20height='2'/%3E%3C/svg%3E"/>
+    </svg>"#,
+        child.0.display()
+    );
+    assert_eq!(decode(outer.as_bytes()).rgba8(), [0; 16]);
+    let pattern = br#"<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2">
+        <defs><pattern id="tile" width="100" height="100" patternUnits="userSpaceOnUse" patternTransform="scale(10)"><rect width="2" height="2"/></pattern></defs>
+        <rect width="2" height="2" fill="url(#tile)"/>
+    </svg>"#;
+    let limits = DecodeLimits {
+        max_alloc_bytes: 1024,
+        ..Default::default()
+    };
+    assert!(matches!(
+        decode_bytes(pattern, None, &limits, &CancelToken::new()),
+        Err(DecodeError::LimitExceeded)
+    ));
+}
+
+#[test]
+fn svg_pattern_budget_applies_to_masks_and_filter_images() {
+    let limits = DecodeLimits {
+        max_alloc_bytes: 2048,
+        ..Default::default()
+    };
+    for (defs, attribute) in [
+        (
+            r#"<mask id="m"><rect width="2" height="2" fill="url(#tile)"/></mask>"#,
+            "mask",
+        ),
+        (
+            r#"<mask id="nested"><rect width="2" height="2" fill="url(#tile)"/></mask><mask id="m" mask="url(#nested)"><rect width="2" height="2" fill="white"/></mask>"#,
+            "mask",
+        ),
+        (
+            r##"<rect id="r" width="2" height="2" fill="url(#tile)"/><filter id="m"><feImage xlink:href="#r"/></filter>"##,
+            "filter",
+        ),
+    ] {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="20" height="20" viewBox="0 0 2 2">
+            <defs><pattern id="tile" width="10" height="10" patternUnits="userSpaceOnUse"><rect width="2" height="2"/></pattern>{defs}</defs>
+            <rect width="2" height="2" {attribute}="url(#m)"/>
+        </svg>"#
+        );
+        assert!(
+            matches!(
+                decode_bytes(svg.as_bytes(), None, &limits, &CancelToken::new()),
+                Err(DecodeError::LimitExceeded)
+            ),
+            "{defs}"
+        );
+    }
+}
+
+#[test]
+fn straight_alpha_rounds_clamps_and_preserves_opaque_pixels() {
+    let mut pixels = [
+        255, 0, 130, 0, 100, 50, 25, 128, 1, 2, 3, 255, 100, 101, 99, 100,
+    ];
+    crate::decode::unpremultiply(&mut pixels, &CancelToken::new()).unwrap();
+    assert_eq!(
+        pixels,
+        [
+            0, 0, 0, 0, 199, 100, 50, 128, 1, 2, 3, 255, 255, 255, 252, 100
+        ]
+    );
+}
+
+#[test]
+fn decode_pool_loads_and_caches_svg_avif_and_jxl_by_content() {
+    let pool = DecodePool::new(Default::default()).unwrap();
+    for (format, bytes) in [
+        (ImageFormat::Svg, SVG),
+        (ImageFormat::Avif, crate::avif::SAMPLE),
+        (ImageFormat::Jxl, crate::jxl::SAMPLE),
+    ] {
+        let file = Sample::new("jpg", bytes);
+        for expected_hit in [false, true] {
+            let id = pool.submit(file.0.clone(), CancelToken::new());
+            let Some(DecodeEvent::Ready {
+                request_id,
+                image,
+                from_cache,
+                ..
+            }) = pool.recv()
+            else {
+                panic!("failed decoding {format:?}")
+            };
+            assert_eq!(request_id, id);
+            assert_eq!(from_cache, expected_hit);
+            assert_eq!(image.format(), format);
+            assert_eq!((image.width(), image.height()), (2, 2));
+            if format == ImageFormat::Svg {
+                assert_eq!(image.rgba8(), [255, 255, 255, 128].repeat(4));
+            } else {
+                for pixel in image.rgba8().as_chunks::<4>().0 {
+                    assert!(
+                        pixel[0] > 230 && pixel[1] < 25 && pixel[2] < 25 && pixel[3] == 255,
+                        "{pixel:?}"
+                    );
+                }
+            }
+        }
+    }
+    pool.shutdown();
 }

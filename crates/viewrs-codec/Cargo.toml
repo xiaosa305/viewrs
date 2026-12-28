@@ -6,7 +6,11 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+avif-rust.workspace = true
+brotli-decompressor.workspace = true
 image.workspace = true
+jxl-oxide.workspace = true
+resvg.workspace = true
 viewrs-core.workspace = true
 
 [lints]
