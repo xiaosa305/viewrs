@@ -148,6 +148,22 @@ fn chunk(target: &mut Vec<u8>, name: &[u8; 4], data: &[u8]) {
     }
 }
 
+pub(crate) fn animated_webp(red: &RgbaImage, blue: &RgbaImage, plays: u8) -> Vec<u8> {
+    let mut payload = b"WEBP".to_vec();
+    // VP8X 和 ANMF 的画布及帧尺寸使用宽高减一的 24 位小端值。
+    chunk(&mut payload, b"VP8X", &[2, 0, 0, 0, 2, 0, 0, 1, 0, 0]);
+    chunk(&mut payload, b"ANIM", &[0, 0, 0, 0, plays, 0]);
+    for (image, delay) in [(red, 0), (blue, 40)] {
+        let mut frame = vec![0, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, 0, delay, 0, 0, 2];
+        let bytes = encode(image.clone().into(), Format::WebP);
+        frame.extend(&bytes[12..]);
+        chunk(&mut payload, b"ANMF", &frame);
+    }
+    let mut webp = Vec::new();
+    chunk(&mut webp, b"RIFF", &payload);
+    webp
+}
+
 #[test]
 fn animated_gif_and_webp_decode_first_frame() {
     let red = solid([255, 0, 0, 255]);
@@ -158,18 +174,7 @@ fn animated_gif_and_webp_decode_first_frame() {
         .unwrap();
     assert_eq!(decode(&gif).rgba8(), red.as_raw());
 
-    let mut payload = b"WEBP".to_vec();
-    // VP8X 和 ANMF 的画布及帧尺寸使用宽高减一的 24 位小端值。
-    chunk(&mut payload, b"VP8X", &[2, 0, 0, 0, 2, 0, 0, 1, 0, 0]);
-    chunk(&mut payload, b"ANIM", &[0; 6]);
-    for image in [&red, &blue] {
-        let mut frame = vec![0, 0, 0, 0, 0, 0, 2, 0, 0, 1, 0, 0, 100, 0, 0, 2];
-        let bytes = encode(image.clone().into(), Format::WebP);
-        frame.extend(&bytes[12..]);
-        chunk(&mut payload, b"ANMF", &frame);
-    }
-    let mut webp = Vec::new();
-    chunk(&mut webp, b"RIFF", &payload);
+    let webp = animated_webp(&red, &blue, 0);
     let frames = WebPDecoder::new(Cursor::new(&webp))
         .unwrap()
         .into_frames()
@@ -299,6 +304,7 @@ fn invalid_data_limits_and_cancellation() {
         max_width: u32::MAX,
         max_height: u32::MAX,
         max_alloc_bytes: u64::MAX,
+        ..limits
     };
     assert!(matches!(
         decode_bytes(b"P5\n4294967295 4294967295\n255\n", None, &large, &cancel),

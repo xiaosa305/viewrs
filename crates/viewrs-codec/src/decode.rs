@@ -16,6 +16,15 @@ pub fn decode_path(
     limits: &DecodeLimits,
     cancel: &CancelToken,
 ) -> Result<DecodedImage, DecodeError> {
+    let (bytes, hint) = read_input(path, limits, cancel)?;
+    decode_bytes(&bytes, hint, limits, cancel)
+}
+
+pub(crate) fn read_input(
+    path: &Path,
+    limits: &DecodeLimits,
+    cancel: &CancelToken,
+) -> Result<(Vec<u8>, Option<ImageFormat>), DecodeError> {
     check_cancelled(cancel)?;
     let io_error = |source| DecodeError::Io {
         path: Some(path.to_owned()),
@@ -33,7 +42,7 @@ pub fn decode_path(
         .extension()
         .and_then(|ext| ext.to_str())
         .and_then(ImageFormat::from_extension);
-    decode_bytes(&bytes, hint, limits, cancel)
+    Ok((bytes, hint))
 }
 
 pub fn decode_bytes(
@@ -42,24 +51,9 @@ pub fn decode_bytes(
     limits: &DecodeLimits,
     cancel: &CancelToken,
 ) -> Result<DecodedImage, DecodeError> {
-    check_cancelled(cancel)?;
-    if bytes.len() as u64 > limits.max_alloc_bytes {
-        return Err(DecodeError::LimitExceeded);
-    }
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|source| DecodeError::Io { path: None, source })?;
-    let format = match reader.format() {
-        Some(guessed) => ImageFormat::from_format(guessed),
-        None => hint_format,
-    }
-    .ok_or(DecodeError::UnsupportedFormat)?;
-    reader.set_format(format.format());
-    let mut bounds = Limits::default();
-    bounds.max_image_width = Some(limits.max_width);
-    bounds.max_image_height = Some(limits.max_height);
-    bounds.max_alloc = Some(limits.max_alloc_bytes);
-    reader.limits(bounds);
+    let format = detect_format(bytes, hint_format, limits, cancel)?;
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format.format());
+    reader.limits(image_limits(limits));
     let mut decoder = reader.into_decoder().map_err(decode_error)?;
     check_cancelled(cancel)?;
 
@@ -77,16 +71,7 @@ pub fn decode_bytes(
     let raw_exif = decoder.exif_metadata().unwrap_or(None);
     check_cancelled(cancel)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    if matches!(
-        orientation,
-        Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH
-    ) && (width > limits.max_height || height > limits.max_width)
-    {
-        return Err(DecodeError::LimitExceeded);
-    }
+    check_orientation(width, height, orientation, limits)?;
     check_cancelled(cancel)?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
     check_cancelled(cancel)?;
@@ -110,7 +95,54 @@ pub fn decode_bytes(
     })
 }
 
-fn decode_error(error: ImageError) -> DecodeError {
+pub(crate) fn detect_format(
+    bytes: &[u8],
+    hint_format: Option<ImageFormat>,
+    limits: &DecodeLimits,
+    cancel: &CancelToken,
+) -> Result<ImageFormat, DecodeError> {
+    check_cancelled(cancel)?;
+    if bytes.len() as u64 > limits.max_alloc_bytes {
+        return Err(DecodeError::LimitExceeded);
+    }
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|source| DecodeError::Io { path: None, source })?;
+    match reader.format() {
+        Some(guessed) => ImageFormat::from_format(guessed),
+        None => hint_format,
+    }
+    .ok_or(DecodeError::UnsupportedFormat)
+}
+
+pub(crate) fn image_limits(limits: &DecodeLimits) -> Limits {
+    let mut bounds = Limits::default();
+    bounds.max_image_width = Some(limits.max_width);
+    bounds.max_image_height = Some(limits.max_height);
+    bounds.max_alloc = Some(limits.max_alloc_bytes);
+    bounds
+}
+
+pub(crate) fn check_orientation(
+    width: u32,
+    height: u32,
+    orientation: Orientation,
+    limits: &DecodeLimits,
+) -> Result<(), DecodeError> {
+    if matches!(
+        orientation,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    ) && (width > limits.max_height || height > limits.max_width)
+    {
+        return Err(DecodeError::LimitExceeded);
+    }
+    Ok(())
+}
+
+pub(crate) fn decode_error(error: ImageError) -> DecodeError {
     match error {
         ImageError::Limits(_) => DecodeError::LimitExceeded,
         _ => DecodeError::DecodeFailed(error.to_string()),

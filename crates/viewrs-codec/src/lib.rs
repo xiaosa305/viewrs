@@ -4,6 +4,7 @@ mod cache;
 mod cancel;
 mod decode;
 mod encode;
+mod media;
 mod pool;
 mod save;
 mod types;
@@ -13,6 +14,10 @@ pub use decode::{decode_bytes, decode_path};
 pub use encode::{
     AlphaFlattenColor, EncodeError, EncodedExport, ExifPolicy, ExifWriteStatus, ExportFormat,
     ExportOptions, ExportOutcome, encode_to_bytes,
+};
+pub use media::{
+    AnimationFrame, DecodedAnimation, DecodedMedia, LoopCount, decode_media_bytes,
+    decode_media_path,
 };
 pub use pool::{DecodeEvent, DecodePool, DecodePoolConfig};
 pub use save::export_to_path;

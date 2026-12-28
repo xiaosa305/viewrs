@@ -157,6 +157,7 @@ pub struct DecodeLimits {
     pub max_height: u32,
     /// 分别限制输入、解码像素和 RGBA8 字节数，不代表进程峰值。
     pub max_alloc_bytes: u64,
+    pub max_animation_frames: usize,
 }
 
 impl Default for DecodeLimits {
@@ -165,6 +166,7 @@ impl Default for DecodeLimits {
             max_width: 32_768,
             max_height: 32_768,
             max_alloc_bytes: 512 * 1024 * 1024,
+            max_animation_frames: 1024,
         }
     }
 }
