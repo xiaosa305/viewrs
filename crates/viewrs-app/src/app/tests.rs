@@ -1513,3 +1513,189 @@ fn svg_edit_skips_debounce_and_uses_latest_bitmap_until_after_undo() {
     assert!(!app.needs_snapshot(&ctx));
     app.viewer.shutdown();
 }
+
+#[test]
+fn themes_follow_system_from_first_frame_without_overwriting_language_preference() {
+    use viewrs_core::ThemeMode;
+    let ctx = egui::Context::default();
+    let mut app = Viewrs::new(AppConfig::default(), false, vec![], ctx.clone(), 8192).unwrap();
+    for (mode, system_theme, dark) in [
+        (ThemeMode::Light, None, false),
+        (ThemeMode::Dark, Some(egui::Theme::Light), true),
+        (ThemeMode::System, Some(egui::Theme::Light), false),
+        (ThemeMode::System, None, true),
+    ] {
+        app.config.theme = mode;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                system_theme,
+                ..Default::default()
+            },
+            |ui| {
+                app.show(ui);
+                assert_eq!(ui.visuals().dark_mode, dark);
+            },
+        );
+        output.textures_delta.clear();
+        assert_eq!(app.language(), Language::EnUs);
+        assert_eq!(app.config.language, Language::ZhCn);
+    }
+}
+
+#[test]
+fn remapped_copy_compare_and_background_respect_modals_and_releases() {
+    use viewrs_core::BindableAction;
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    let none = egui::Modifiers::NONE;
+    for (action, key, mods) in [
+        (BindableAction::Copy, InputKey::K, none),
+        (
+            BindableAction::CycleBackground,
+            InputKey::C,
+            egui::Modifiers::CTRL,
+        ),
+        (BindableAction::Compare, InputKey::Q, none),
+    ] {
+        app.config
+            .input
+            .rebind(action, settings::chord(key, mods).unwrap())
+            .unwrap();
+    }
+    frame(&ctx, &mut app, Some(InputKey::B), false);
+    assert_eq!(app.canvas.background, Background::Checkerboard);
+    canvas_input(&ctx, &mut app, vec![egui::Event::Copy]);
+    assert_eq!(app.canvas.background, Background::Black);
+    assert!(!app.busy());
+    canvas_input(&ctx, &mut app, vec![press(InputKey::Q, none)]);
+    assert!(app.comparing);
+    frame(&ctx, &mut app, Some(InputKey::Q), false);
+    assert!(!app.comparing);
+    app.settings.open = true;
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                Default::default(),
+                egui::vec2(320., 240.),
+            )),
+            events: vec![egui::Event::Copy, press(InputKey::K, none)],
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    output.textures_delta.clear();
+    assert_eq!(app.canvas.background, Background::Black);
+    assert!(!app.busy());
+    assert!(app.settings.open);
+}
+
+fn wheel_event() -> egui::Event {
+    egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0., -1.),
+        source: egui::MouseWheelSource::Wheel,
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    }
+}
+
+#[test]
+fn wheel_navigation_uses_unsaved_guard_only_over_canvas() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    app.config.input.wheel = viewrs_core::WheelBehavior::Navigate;
+    let before = app.canvas.percent();
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(egui::pos2(20., 8.)),
+            wheel_event(),
+        ],
+    );
+    assert!(app.pending.is_none());
+    let center = app.canvas_rect.center();
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![egui::Event::PointerMoved(center), wheel_event()],
+    );
+    assert!(matches!(
+        app.pending,
+        Some(PendingAction::Navigate(InputKey::ArrowRight))
+    ));
+    assert_eq!(app.canvas.percent(), before);
+    assert!(app.dirty());
+}
+
+#[test]
+fn filmstrip_click_waits_for_discard_and_preserves_directory_generation() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    assert!(!app.filmstrip.expanded);
+    click_tool(&ctx, &mut app, Key::Filmstrip);
+    assert!(app.filmstrip.expanded);
+    frame(&ctx, &mut app, None, false);
+    frame(&ctx, &mut app, None, false);
+    let generation = app.viewer.directory_gen;
+    let pos = egui::pos2(116., app.canvas_rect.bottom() + 30.);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![egui::Event::PointerMoved(pos), button(true), button(false)],
+    );
+    assert!(matches!(app.pending, Some(PendingAction::Select(1))));
+    assert!(app.dirty());
+    assert_eq!(app.viewer.directory().unwrap().current_index(), Some(0));
+    app.discard_pending(&ctx);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.viewer.loading() {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    assert_eq!(app.viewer.directory().unwrap().current_index(), Some(1));
+    assert_eq!(app.viewer.directory_gen, generation);
+    assert!(!app.dirty());
+    app.request(&ctx, PendingAction::Select(usize::MAX));
+    assert!(!app.viewer.loading());
+}
+
+#[test]
+fn settings_capture_uses_escape_before_closing_and_binds_without_firing_global_actions() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    click_tool(&ctx, &mut app, Key::Settings);
+    assert!(app.settings.open);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::ShortcutArrowLeft);
+    frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    assert!(app.settings.open);
+    click_tool(&ctx, &mut app, Key::ShortcutArrowLeft);
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            press(InputKey::ControlLeft, egui::Modifiers::CTRL),
+            press(InputKey::G, egui::Modifiers::CTRL),
+        ],
+    );
+    assert_eq!(
+        app.config
+            .input
+            .action_for(settings::chord(InputKey::G, egui::Modifiers::CTRL).unwrap()),
+        Some(viewrs_core::BindableAction::Previous)
+    );
+    assert!(!app.viewer.loading());
+    frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    assert!(!app.settings.open);
+}

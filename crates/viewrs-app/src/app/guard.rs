@@ -3,6 +3,7 @@ use super::{InputKey, Key, PathBuf, ViewportCommand, Viewrs, egui, text};
 pub(super) enum PendingAction {
     Open(Vec<PathBuf>),
     Navigate(InputKey),
+    Select(usize),
     Close,
 }
 
@@ -13,6 +14,11 @@ impl Viewrs {
         }
         if let PendingAction::Navigate(key) = action
             && self.viewer.navigation_target(key).is_none()
+        {
+            return;
+        }
+        if let PendingAction::Select(index) = action
+            && !self.viewer.selectable(index)
         {
             return;
         }
@@ -33,6 +39,7 @@ impl Viewrs {
         match self.pending.take() {
             Some(PendingAction::Open(paths)) => self.viewer.open(paths),
             Some(PendingAction::Navigate(key)) => self.viewer.navigate(key),
+            Some(PendingAction::Select(index)) => self.viewer.select(index),
             Some(PendingAction::Close) => ctx.send_viewport_cmd(ViewportCommand::Close),
             None => {}
         }
@@ -52,7 +59,7 @@ impl Viewrs {
         if self.pending.is_none() || self.busy() {
             return;
         }
-        let language = self.config.language;
+        let language = self.language();
         let label = |key| text(language, key);
         let response = egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
             ui.heading(label(Key::Unsaved));

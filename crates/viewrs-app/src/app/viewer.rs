@@ -28,6 +28,7 @@ pub(super) struct Viewer {
     opening: Option<PathBuf>,
     scanner: Scanner,
     open_gen: u64,
+    pub directory_gen: u64,
     scan_cancel: Option<CancelToken>,
     decode_pool: DecodePool,
     active_decode: Option<DecodeRequestId>,
@@ -56,6 +57,7 @@ impl Viewer {
             decode_pool: DecodePool::new(config)?,
             scanner: Scanner::new(wake)?,
             open_gen: 0,
+            directory_gen: 0,
             scan_cancel: None,
             active_decode: None,
             pending_directory: None,
@@ -111,6 +113,16 @@ impl Viewer {
         }
     }
 
+    pub fn directory(&self) -> Option<&DirectoryIndex> {
+        self.current_image.as_ref()?.directory.as_ref()
+    }
+
+    pub fn selectable(&self, index: usize) -> bool {
+        self.directory().is_some_and(|dir| {
+            index < dir.len() && Some(index) != self.pending_position.or(dir.current_index())
+        })
+    }
+
     pub fn navigation_target(&mut self, key: InputKey) -> Option<usize> {
         let directory = self.current_image.as_mut()?.directory.as_mut()?;
         let displayed = directory.current_index()?;
@@ -133,15 +145,17 @@ impl Viewer {
         let Some(target) = self.navigation_target(key) else {
             return;
         };
-        let Some(directory) = self
-            .current_image
-            .as_ref()
-            .and_then(|image| image.directory.as_ref())
-        else {
+        self.select(target);
+    }
+
+    pub fn select(&mut self, target: usize) {
+        let Some(directory) = self.directory() else {
             return;
         };
         let displayed = directory.current_index();
-        let path = directory.entries()[target].clone();
+        let Some(path) = directory.entries().get(target).cloned() else {
+            return;
+        };
         self.cancel_pending();
         if Some(target) == displayed {
             return;
@@ -290,6 +304,9 @@ impl Viewer {
         };
         if let DecodedMedia::Vector(svg) = session.source.media.as_ref() {
             session.size = svg.size();
+        }
+        if self.pending_position.is_none() {
+            self.directory_gen = self.open_gen;
         }
         if let Some(position) = self.pending_position.take()
             && let Some(mut directory) = self

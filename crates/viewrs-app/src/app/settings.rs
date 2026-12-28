@@ -1,0 +1,447 @@
+use super::{InputKey, Key, Language, Viewrs, egui, persistence::Persistence, text};
+use viewrs_core::{
+    BindableAction as Binding, InputBindings, InstanceMode, Key as ConfigKey, KeyChord, ThemeMode,
+    WheelBehavior,
+};
+
+const KEY_MAP: &[(InputKey, ConfigKey, Key)] = &[
+    (
+        InputKey::ArrowLeft,
+        ConfigKey::ArrowLeft,
+        Key::ShortcutArrowLeft,
+    ),
+    (
+        InputKey::ArrowRight,
+        ConfigKey::ArrowRight,
+        Key::ShortcutArrowRight,
+    ),
+    (InputKey::ArrowUp, ConfigKey::ArrowUp, Key::ShortcutArrowUp),
+    (
+        InputKey::ArrowDown,
+        ConfigKey::ArrowDown,
+        Key::ShortcutArrowDown,
+    ),
+    (InputKey::PageUp, ConfigKey::PageUp, Key::ShortcutPageUp),
+    (
+        InputKey::PageDown,
+        ConfigKey::PageDown,
+        Key::ShortcutPageDown,
+    ),
+    (InputKey::Home, ConfigKey::Home, Key::ShortcutHome),
+    (InputKey::End, ConfigKey::End, Key::ShortcutEnd),
+    (InputKey::Plus, ConfigKey::Plus, Key::ShortcutPlus),
+    (InputKey::Equals, ConfigKey::Equals, Key::ShortcutEquals),
+    (InputKey::Minus, ConfigKey::Minus, Key::ShortcutMinus),
+    (
+        InputKey::Backslash,
+        ConfigKey::Backslash,
+        Key::ShortcutBackslash,
+    ),
+    (InputKey::Space, ConfigKey::Space, Key::ShortcutSpace),
+    (InputKey::Num0, ConfigKey::Num0, Key::ShortcutNum0),
+    (InputKey::Num1, ConfigKey::Num1, Key::ShortcutNum1),
+    (InputKey::Num2, ConfigKey::Num2, Key::ShortcutNum2),
+    (InputKey::Num3, ConfigKey::Num3, Key::ShortcutNum3),
+    (InputKey::Num4, ConfigKey::Num4, Key::ShortcutNum4),
+    (InputKey::Num5, ConfigKey::Num5, Key::ShortcutNum5),
+    (InputKey::Num6, ConfigKey::Num6, Key::ShortcutNum6),
+    (InputKey::Num7, ConfigKey::Num7, Key::ShortcutNum7),
+    (InputKey::Num8, ConfigKey::Num8, Key::ShortcutNum8),
+    (InputKey::Num9, ConfigKey::Num9, Key::ShortcutNum9),
+    (InputKey::A, ConfigKey::A, Key::ShortcutA),
+    (InputKey::B, ConfigKey::B, Key::ShortcutB),
+    (InputKey::C, ConfigKey::C, Key::ShortcutC),
+    (InputKey::D, ConfigKey::D, Key::ShortcutD),
+    (InputKey::E, ConfigKey::E, Key::ShortcutE),
+    (InputKey::F, ConfigKey::F, Key::ShortcutF),
+    (InputKey::G, ConfigKey::G, Key::ShortcutG),
+    (InputKey::H, ConfigKey::H, Key::ShortcutH),
+    (InputKey::I, ConfigKey::I, Key::ShortcutI),
+    (InputKey::J, ConfigKey::J, Key::ShortcutJ),
+    (InputKey::K, ConfigKey::K, Key::ShortcutK),
+    (InputKey::L, ConfigKey::L, Key::ShortcutL),
+    (InputKey::M, ConfigKey::M, Key::ShortcutM),
+    (InputKey::N, ConfigKey::N, Key::ShortcutN),
+    (InputKey::O, ConfigKey::O, Key::ShortcutO),
+    (InputKey::P, ConfigKey::P, Key::ShortcutP),
+    (InputKey::Q, ConfigKey::Q, Key::ShortcutQ),
+    (InputKey::R, ConfigKey::R, Key::ShortcutR),
+    (InputKey::S, ConfigKey::S, Key::ShortcutS),
+    (InputKey::T, ConfigKey::T, Key::ShortcutT),
+    (InputKey::U, ConfigKey::U, Key::ShortcutU),
+    (InputKey::V, ConfigKey::V, Key::ShortcutV),
+    (InputKey::W, ConfigKey::W, Key::ShortcutW),
+    (InputKey::X, ConfigKey::X, Key::ShortcutX),
+    (InputKey::Y, ConfigKey::Y, Key::ShortcutY),
+    (InputKey::Z, ConfigKey::Z, Key::ShortcutZ),
+    (InputKey::F1, ConfigKey::F1, Key::ShortcutF1),
+    (InputKey::F2, ConfigKey::F2, Key::ShortcutF2),
+    (InputKey::F3, ConfigKey::F3, Key::ShortcutF3),
+    (InputKey::F4, ConfigKey::F4, Key::ShortcutF4),
+    (InputKey::F5, ConfigKey::F5, Key::ShortcutF5),
+    (InputKey::F6, ConfigKey::F6, Key::ShortcutF6),
+    (InputKey::F7, ConfigKey::F7, Key::ShortcutF7),
+    (InputKey::F8, ConfigKey::F8, Key::ShortcutF8),
+    (InputKey::F9, ConfigKey::F9, Key::ShortcutF9),
+    (InputKey::F10, ConfigKey::F10, Key::ShortcutF10),
+    (InputKey::F11, ConfigKey::F11, Key::ShortcutF11),
+    (InputKey::F12, ConfigKey::F12, Key::ShortcutF12),
+];
+
+const ACTIONS: &[(Binding, Key)] = &[
+    (Binding::Previous, Key::Previous),
+    (Binding::Next, Key::Next),
+    (Binding::First, Key::First),
+    (Binding::Last, Key::Last),
+    (Binding::ZoomIn, Key::ZoomIn),
+    (Binding::ZoomOut, Key::ZoomOut),
+    (Binding::Fit, Key::Fit),
+    (Binding::ActualSize, Key::Actual),
+    (Binding::CycleBackground, Key::Background),
+    (Binding::AlwaysOnTop, Key::OnTop),
+    (Binding::Fullscreen, Key::Fullscreen),
+    (Binding::Compare, Key::Compare),
+    (Binding::SaveAs, Key::SaveAs),
+    (Binding::Copy, Key::Copy),
+    (Binding::Undo, Key::Undo),
+    (Binding::Redo, Key::Redo),
+];
+
+pub(super) fn chord(key: InputKey, modifiers: egui::Modifiers) -> Option<KeyChord> {
+    let (_, key, _) = KEY_MAP.iter().find(|(input, _, _)| *input == key)?;
+    Some(KeyChord {
+        key: *key,
+        ctrl: modifiers.ctrl || modifiers.command,
+        shift: modifiers.shift,
+        alt: modifiers.alt,
+    })
+}
+
+pub(super) fn compare_down(input: &InputBindings, state: &egui::InputState) -> bool {
+    state.keys_down.iter().any(|key| {
+        chord(*key, state.modifiers).and_then(|key| input.action_for(key)) == Some(Binding::Compare)
+    })
+}
+
+fn display_key(language: Language, chord: KeyChord) -> String {
+    let mut keys = Vec::new();
+    for (active, key) in [
+        (chord.ctrl, Key::Ctrl),
+        (chord.alt, Key::Alt),
+        (chord.shift, Key::Shift),
+    ] {
+        if active {
+            keys.push(text(language, key));
+        }
+    }
+    if let Some((_, _, key)) = KEY_MAP.iter().find(|(_, k, _)| *k == chord.key) {
+        keys.push(text(language, *key));
+    }
+    keys.join("+")
+}
+
+#[derive(Default)]
+pub(super) struct Settings {
+    pub open: bool,
+    recording: Option<Binding>,
+    error: Option<Key>,
+}
+
+impl Settings {
+    fn record(&mut self, input: &mut InputBindings, event: &egui::Event) -> bool {
+        let Some(action) = self.recording else {
+            return false;
+        };
+        let key = match event {
+            egui::Event::Key {
+                key: InputKey::Escape,
+                pressed: true,
+                ..
+            } => {
+                self.recording = None;
+                self.error = None;
+                return false;
+            }
+            egui::Event::Key {
+                key,
+                pressed: true,
+                repeat: false,
+                modifiers,
+                ..
+            } => chord(*key, *modifiers),
+            egui::Event::Copy => chord(InputKey::C, egui::Modifiers::COMMAND),
+            egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_) => None,
+            _ => return false,
+        };
+        let Some(key) = key.filter(|key| {
+            !(key.ctrl
+                && !key.alt
+                && !key.shift
+                && (matches!(key.key, ConfigKey::X | ConfigKey::V)
+                    || (action == Binding::Compare && key.key == ConfigKey::C)))
+        }) else {
+            self.error = Some(Key::UnsupportedChord);
+            return false;
+        };
+        if let Err(conflict) = input.rebind(action, key) {
+            self.error = ACTIONS
+                .iter()
+                .find(|(action, _)| *action == conflict.assigned_to)
+                .map(|(_, label)| *label);
+            return false;
+        }
+        self.recording = None;
+        self.error = None;
+        true
+    }
+}
+
+impl Viewrs {
+    pub(crate) fn attach_persistence(&mut self, p: Persistence) {
+        self.persistence = Some(p);
+    }
+
+    pub(super) fn config_ready(&self) -> bool {
+        self.persistence.as_ref().is_none_or(Persistence::ready)
+    }
+
+    pub(super) fn save_config(&mut self) {
+        if let Some(p) = &mut self.persistence {
+            p.save(&self.config);
+        }
+    }
+
+    pub(super) fn language(&self) -> Language {
+        if self.has_chinese {
+            self.config.language
+        } else {
+            Language::EnUs
+        }
+    }
+
+    pub(super) fn apply_theme(&self, ctx: &egui::Context) {
+        let theme = match self.config.theme {
+            ThemeMode::Dark => egui::Theme::Dark,
+            ThemeMode::Light => egui::Theme::Light,
+            ThemeMode::System => ctx.system_theme().unwrap_or(egui::Theme::Dark),
+        };
+        ctx.set_theme(theme);
+    }
+
+    pub(super) fn settings_dialog(&mut self, ctx: &egui::Context) {
+        let language = self.language();
+        let label = |key| text(language, key);
+        let mut changed = false;
+        let recording = self.settings.recording.is_some();
+        if recording && ctx.current_pass_index() == 0 {
+            ctx.input_mut(|input| {
+                if let Some(index) = input.events.iter().position(|event| {
+                    use InputKey::{
+                        AltLeft, AltRight, ControlLeft, ControlRight, ShiftLeft, ShiftRight,
+                        SuperLeft, SuperRight,
+                    };
+                    if matches!(
+                        event,
+                        egui::Event::Key {
+                            key: ShiftLeft
+                                | ShiftRight
+                                | ControlLeft
+                                | ControlRight
+                                | AltLeft
+                                | AltRight
+                                | SuperLeft
+                                | SuperRight,
+                            ..
+                        }
+                    ) {
+                        return false;
+                    }
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            pressed: true,
+                            repeat: false,
+                            ..
+                        } | egui::Event::Copy
+                            | egui::Event::Cut
+                            | egui::Event::Paste(_)
+                            | egui::Event::PasteImage(_)
+                    )
+                }) {
+                    changed = self
+                        .settings
+                        .record(&mut self.config.input, &input.events.remove(index));
+                }
+            });
+        }
+        let modal = egui::Modal::new(egui::Id::unique("settings")).show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 40.).clamp(160., 440.));
+            ui.heading(label(Key::Settings));
+            egui::ScrollArea::vertical()
+                .max_height((ctx.content_rect().height() - 100.).max(64.))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(label(Key::Language));
+                        ui.add_enabled_ui(self.has_chinese, |ui| {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.config.language,
+                                    Language::ZhCn,
+                                    label(Key::Chinese),
+                                )
+                                .changed();
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.config.language,
+                                    Language::EnUs,
+                                    label(Key::English),
+                                )
+                                .changed();
+                        });
+                    });
+                    if !self.has_chinese {
+                        ui.label(label(Key::FontUnavailable));
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(label(Key::Theme));
+                        for (theme, key) in [
+                            (ThemeMode::Dark, Key::Dark),
+                            (ThemeMode::Light, Key::Light),
+                            (ThemeMode::System, Key::System),
+                        ] {
+                            changed |= ui
+                                .selectable_value(&mut self.config.theme, theme, label(key))
+                                .changed();
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(label(Key::InstanceMode));
+                        for (mode, key) in [
+                            (InstanceMode::Single, Key::Single),
+                            (InstanceMode::Multiple, Key::Multiple),
+                        ] {
+                            changed |= ui
+                                .selectable_value(&mut self.config.instance_mode, mode, label(key))
+                                .changed();
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(label(Key::Wheel));
+                        for (behavior, key) in [
+                            (WheelBehavior::Zoom, Key::WheelZoom),
+                            (WheelBehavior::Navigate, Key::WheelNavigate),
+                        ] {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.config.input.wheel,
+                                    behavior,
+                                    label(key),
+                                )
+                                .changed();
+                        }
+                    });
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(label(Key::Shortcuts));
+                        if ui.button(label(Key::ResetInput)).clicked() {
+                            self.config.input.reset_to_defaults();
+                            self.settings.recording = None;
+                            self.settings.error = None;
+                            changed = true;
+                        }
+                    });
+                    for &(action, key) in ACTIONS {
+                        let active = self.settings.recording == Some(action);
+                        ui.horizontal_wrapped(|ui| {
+                            let name = ui.label(label(key));
+                            let chords = self
+                                .config
+                                .input
+                                .shortcuts()
+                                .iter()
+                                .filter(|(a, _)| *a == action)
+                                .map(|(_, chord)| display_key(language, *chord))
+                                .collect::<Vec<_>>();
+                            let caption = if active {
+                                label(Key::Recording)
+                            } else {
+                                chords.first().map_or(label(Key::Unbound), String::as_str)
+                            };
+                            if ui
+                                .button(caption)
+                                .labelled_by(name.id)
+                                .on_hover_text(chords.join(" / "))
+                                .clicked()
+                            {
+                                self.settings.recording = (!active).then_some(action);
+                                self.settings.error = None;
+                            }
+                        });
+                        if active && let Some(error) = self.settings.error {
+                            let message = if error == Key::UnsupportedChord {
+                                label(error).to_owned()
+                            } else {
+                                format!("{} {}", label(Key::Conflict), label(error))
+                            };
+                            ui.colored_label(ui.visuals().error_fg_color, message);
+                        }
+                    }
+                });
+            ui.button(label(Key::Close)).clicked()
+        });
+        if changed {
+            self.apply_theme(ctx);
+            self.save_config();
+            ctx.request_repaint();
+        }
+        if modal.inner || modal.should_close() {
+            self.settings = Settings::default();
+            ctx.request_repaint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_rejects_conflicts_and_clipboard_only_events_and_reset_restores_aliases() {
+        let mut settings = Settings {
+            open: true,
+            recording: Some(Binding::Previous),
+            error: None,
+        };
+        let mut input = InputBindings::default();
+        assert!(!settings.record(&mut input, &egui::Event::Copy));
+        assert_eq!(settings.error, Some(Key::Copy));
+        assert_eq!(input, InputBindings::default());
+        settings.recording = Some(Binding::Compare);
+        for event in [
+            egui::Event::Copy,
+            egui::Event::Cut,
+            egui::Event::Paste(String::new()),
+        ] {
+            assert!(!settings.record(&mut input, &event));
+            assert_eq!(settings.error, Some(Key::UnsupportedChord));
+        }
+        let event = egui::Event::Key {
+            key: InputKey::F4,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        };
+        assert!(settings.record(&mut input, &event));
+        assert_eq!(
+            input.action_for(chord(InputKey::F4, egui::Modifiers::SHIFT).unwrap()),
+            Some(Binding::Compare)
+        );
+        assert_eq!(
+            input.action_for(chord(InputKey::Backslash, egui::Modifiers::NONE).unwrap()),
+            None
+        );
+        input.reset_to_defaults();
+        assert_eq!(input, InputBindings::default());
+    }
+}

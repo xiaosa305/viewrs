@@ -94,7 +94,7 @@ impl Viewrs {
     }
 
     pub(super) fn annotation_bar(&mut self, ui: &mut egui::Ui) {
-        let lang = self.config.language;
+        let lang = self.language();
         Self::tool_row(ui, "annotation", |ui| self.annotation.toolbar(ui, lang));
         let command = Self::tool_row(ui, "annotation-properties", |ui| {
             ui.set_min_height(ui.spacing().interact_size.y);

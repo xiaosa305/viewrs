@@ -58,7 +58,7 @@ impl Viewrs {
     }
 
     pub(super) fn export_dialog(&mut self, ctx: &egui::Context) {
-        let language = self.config.language;
+        let language = self.language();
         if self.busy() {
             let modal = egui::Modal::new(egui::Id::unique("export-busy")).show(ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -167,7 +167,7 @@ impl Viewrs {
     }
 
     pub(super) fn output_buttons(&mut self, ui: &mut egui::Ui) {
-        let language = self.config.language;
+        let language = self.language();
         let label = |key| text(language, key);
         if ui
             .add_enabled(self.editable(), egui::Button::new(label(Key::Export)))

@@ -102,6 +102,7 @@ impl Playback {
 
 impl Viewrs {
     pub(super) fn playback_bar(&mut self, ui: &mut egui::Ui) {
+        let language = self.language();
         let enabled = self.editable() && !self.annotating && !self.pixel.active();
         let Some(image) = self.viewer.current_image.as_mut() else {
             return;
@@ -114,7 +115,7 @@ impl Viewrs {
         }
         let total = animation.frames.len();
         let playback = &mut image.playback;
-        let label = |key| text(self.config.language, key);
+        let label = |key| text(language, key);
         Self::tool_row(ui, "animation", |ui| {
             ui.add_enabled_ui(enabled && !image.frozen, |ui| {
                 if ui

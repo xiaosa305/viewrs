@@ -3,13 +3,16 @@ mod annotation_host;
 mod canvas;
 mod document;
 mod export;
+mod filmstrip;
 mod guard;
 mod media;
 mod output;
+pub(crate) mod persistence;
 mod pixel;
 mod preview;
 mod raster;
 mod scan;
+mod settings;
 mod viewer;
 mod worker;
 
@@ -30,6 +33,9 @@ use worker::{EditRequest, Job};
 pub struct Viewrs {
     config: AppConfig,
     has_chinese: bool,
+    persistence: Option<persistence::Persistence>,
+    filmstrip: filmstrip::Filmstrip,
+    settings: settings::Settings,
     first_frame: Option<u64>,
     paths: Vec<PathBuf>,
     viewer: Viewer,
@@ -59,7 +65,18 @@ impl Viewrs {
         max_dimension: u32,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         Ok(Self {
-            last_title: text(config.language, Key::Title).into(),
+            last_title: text(
+                if has_chinese {
+                    config.language
+                } else {
+                    Language::EnUs
+                },
+                Key::Title,
+            )
+            .into(),
+            persistence: None,
+            filmstrip: filmstrip::Filmstrip::new(ctx.clone())?,
+            settings: settings::Settings::default(),
             config,
             has_chinese,
             paths,
@@ -83,10 +100,14 @@ impl Viewrs {
     }
 
     fn switch_language(&mut self) {
+        if !self.has_chinese || !self.config_ready() {
+            return;
+        }
         self.config.language = match self.config.language {
             Language::ZhCn => Language::EnUs,
             Language::EnUs => Language::ZhCn,
         };
+        self.save_config();
     }
 
     fn session(&self) -> Option<&EditSession> {
@@ -106,6 +127,7 @@ impl Viewrs {
 
     fn editable(&self) -> bool {
         self.pending.is_none()
+            && !self.settings.open
             && self.snapshot_action.is_none()
             && self.export.is_none()
             && !self.pixel.modal()
@@ -156,7 +178,7 @@ impl Viewrs {
     }
 
     fn sync_title(&mut self, ctx: &egui::Context) {
-        let mut title = self.viewer.title(text(self.config.language, Key::Title));
+        let mut title = self.viewer.title(text(self.language(), Key::Title));
         if self.dirty() {
             title.insert(0, '*');
         }
@@ -190,19 +212,43 @@ impl Viewrs {
         action: &mut Option<Action>,
     ) {
         use InputKey::*;
-        if !modifiers.alt && !repeat && (modifiers.ctrl || modifiers.command) {
-            match key {
-                S if !modifiers.shift => self.open_export(ctx),
-                C if !modifiers.shift => self.copy_image(ctx),
-                Z => self.history(ctx, modifiers.shift),
-                Y if !modifiers.shift => self.history(ctx, true),
+        if let Some(binding) =
+            settings::chord(key, modifiers).and_then(|chord| self.config.input.action_for(chord))
+        {
+            use viewrs_core::BindableAction::{
+                ActualSize, AlwaysOnTop, Copy as CopyImage, CycleBackground, First, Fit,
+                Fullscreen, Last, Next, Previous, Redo, SaveAs, Undo, ZoomIn, ZoomOut,
+            };
+            match binding {
+                Previous => self.request(
+                    ctx,
+                    PendingAction::Navigate(if key == PageUp { PageUp } else { ArrowLeft }),
+                ),
+                Next => self.request(
+                    ctx,
+                    PendingAction::Navigate(if key == PageDown {
+                        PageDown
+                    } else {
+                        ArrowRight
+                    }),
+                ),
+                First => self.request(ctx, PendingAction::Navigate(Home)),
+                Last => self.request(ctx, PendingAction::Navigate(End)),
+                ZoomIn => *action = Some(Action::Zoom(1.2)),
+                ZoomOut => *action = Some(Action::Zoom(1. / 1.2)),
+                Fit => *action = Some(Action::Fit),
+                ActualSize => *action = Some(Action::Actual),
+                CycleBackground if !repeat => self.canvas.background.cycle(),
+                AlwaysOnTop if !repeat => self.toggle_top(ctx),
+                Fullscreen if !repeat => self.toggle_fullscreen(ctx),
+                SaveAs if !repeat => self.open_export(ctx),
+                CopyImage if !repeat => self.copy_image(ctx),
+                Undo | Redo if !repeat => self.history(ctx, binding == Redo),
                 _ => {}
             }
+            return;
         }
-        if modifiers.alt
-            || ((modifiers.ctrl || modifiers.command)
-                && !matches!(key, Plus | Equals | Minus | Num0 | Num1))
-        {
+        if modifiers.alt || modifiers.ctrl || modifiers.command {
             return;
         }
         match key {
@@ -235,16 +281,6 @@ impl Viewrs {
                     self.edit(ctx, request);
                 }
             }
-            ArrowRight | PageDown | ArrowLeft | PageUp | Home | End => {
-                self.request(ctx, PendingAction::Navigate(key))
-            }
-            Plus | Equals => *action = Some(Action::Zoom(1.2)),
-            Minus => *action = Some(Action::Zoom(1.0 / 1.2)),
-            Num0 => *action = Some(Action::Fit),
-            Num1 => *action = Some(Action::Actual),
-            B if !repeat => self.canvas.background.cycle(),
-            T if !repeat => self.toggle_top(ctx),
-            F11 if !repeat => self.toggle_fullscreen(ctx),
             Escape if self.fullscreen => self.toggle_fullscreen(ctx),
             Escape if self.viewer.current_image.is_some() && self.viewer.error.is_some() => {
                 self.viewer.error = None;
@@ -254,7 +290,7 @@ impl Viewrs {
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        let language = self.config.language;
+        let language = self.language();
         let label = |key| text(language, key);
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 24.0;
@@ -346,10 +382,29 @@ impl Viewrs {
                     Key::DisabledSwitch
                 };
                 if ui
-                    .add_enabled(self.has_chinese, egui::Button::new(label(switch)))
+                    .add_enabled(
+                        self.has_chinese && self.config_ready(),
+                        egui::Button::new(label(switch)),
+                    )
                     .clicked()
                 {
                     self.switch_language();
+                }
+                if ui
+                    .add_enabled(
+                        self.config_ready() && self.snapshot_action.is_none(),
+                        egui::Button::new(label(Key::Settings)),
+                    )
+                    .clicked()
+                {
+                    self.settings.open = true;
+                }
+                if self
+                    .viewer
+                    .directory()
+                    .is_some_and(|d| !d.entries().is_empty())
+                {
+                    ui.toggle_value(&mut self.filmstrip.expanded, label(Key::Filmstrip));
                 }
             });
             self.playback_bar(ui);
@@ -393,7 +448,7 @@ impl Viewrs {
     }
 
     fn status(&self, ui: &egui::Ui, canvas: egui::Rect) {
-        let label = |key| text(self.config.language, key);
+        let label = |key| text(self.language(), key);
         let painter = ui.painter_at(canvas);
         let foreground = if self.canvas.background == Background::White {
             Color32::BLACK
@@ -455,6 +510,14 @@ impl Viewrs {
 
     fn show(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        if ctx.current_pass_index() == 0
+            && let Some(p) = &mut self.persistence
+            && p.poll(&mut self.config)
+        {
+            self.viewer.error = Some(Key::ConfigFailed);
+        }
+        self.apply_theme(&ctx);
+        ui.set_style(ctx.global_style());
         let frame = ctx.cumulative_frame_nr();
         let first = *self.first_frame.get_or_insert(frame) == frame;
         let was_editing = self.annotation.editing();
@@ -469,7 +532,7 @@ impl Viewrs {
             self.poll_job(&ctx);
             if was_editing && (self.close_after_text || !self.paths.is_empty() || ctx.input(|input| {
                 !input.raw.dropped_files.is_empty() || input.events.iter().any(|event|matches!(
-                    event,egui::Event::PointerButton{pressed:true,button:egui::PointerButton::Primary,pos,..} if pos.y < self.canvas_rect.top()
+                    event,egui::Event::PointerButton{pressed:true,button:egui::PointerButton::Primary,pos,..} if !self.canvas_rect.contains(*pos)
                 ))
             })) {
                 self.finish_inline_input(&ctx);
@@ -482,6 +545,7 @@ impl Viewrs {
             }
             ctx.input(|input| {
                 if self.pending.is_none()
+                    && !self.settings.open
                     && !was_exporting
                     && self.export.is_none()
                     && !self.pixel.modal()
@@ -502,7 +566,8 @@ impl Viewrs {
         }
         let mut action = None;
         let popup = egui::Popup::is_any_open(&ctx);
-        let shortcuts = !ctx.egui_wants_keyboard_input()
+        let shortcuts = !self.settings.open
+            && !ctx.egui_wants_keyboard_input()
             && !was_editing
             && !was_exporting
             && !self.pixel.modal()
@@ -511,9 +576,8 @@ impl Viewrs {
             && self.pending.is_none();
         self.comparing = shortcuts
             && self.editable()
-            && ctx.input(|input| {
-                input.focused && input.modifiers.is_none() && input.key_down(InputKey::Backslash)
-            });
+            && ctx
+                .input(|input| input.focused && settings::compare_down(&self.config.input, input));
         if ctx.current_pass_index() == 0 && shortcuts && !self.comparing {
             let keys = ctx.input(|input| {
                 input
@@ -544,18 +608,37 @@ impl Viewrs {
             self.pixel = PixelTools::default();
             self.canvas.view = None;
         }
-        if self.pending.is_some() || was_exporting || self.export.is_some() || self.pixel.modal() {
+        if self.settings.open
+            || self.pending.is_some()
+            || was_exporting
+            || self.export.is_some()
+            || self.pixel.modal()
+        {
             ui.disable();
         }
         if !self.fullscreen {
             self.toolbar(ui, &mut action);
+        }
+        let language = self.language();
+        if let Some(index) = self.filmstrip.show(
+            ui,
+            self.viewer.directory(),
+            self.viewer.directory_gen,
+            self.fullscreen,
+            language,
+        ) && !self.settings.open
+            && self.export.is_none()
+            && !self.pixel.modal()
+        {
+            self.request(&ctx, PendingAction::Select(index));
         }
         self.update_media(&ctx);
         self.sync_title(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                if popup
+                if self.settings.open
+                    || popup
                     || egui::Popup::is_any_open(&ctx)
                     || self.pixel.modal()
                     || self.snapshot_action.is_some()
@@ -564,7 +647,7 @@ impl Viewrs {
                     ui.disable();
                 }
                 let percent = self.canvas.percent();
-                let canvas = self.canvas.paint(
+                let (canvas, navigate) = self.canvas.paint(
                     ui,
                     self.viewer
                         .current_image
@@ -573,7 +656,11 @@ impl Viewrs {
                     action,
                     !self.pixel.active() && !self.annotating,
                     self.comparing,
+                    shortcuts.then_some(self.config.input.wheel),
                 );
+                if let Some(key) = navigate {
+                    self.request(&ctx, PendingAction::Navigate(key));
+                }
                 self.canvas_rect = canvas;
                 if self.comparing {
                     self.annotation.cancel_drag();
@@ -610,7 +697,7 @@ impl Viewrs {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                text(self.config.language, Key::Drop),
+                text(self.language(), Key::Drop),
                 egui::FontId::proportional(18.0),
                 Color32::WHITE,
             );
@@ -620,11 +707,13 @@ impl Viewrs {
             && let Some(size) = self.session().map(|session| session.size)
             && let Some(request) =
                 self.pixel
-                    .dialog(&ctx, self.config.language, size, self.max_dimension)
+                    .dialog(&ctx, self.language(), size, self.max_dimension)
         {
             self.edit(&ctx, request);
         }
-        if self.export.is_some() {
+        if self.settings.open {
+            self.settings_dialog(&ctx);
+        } else if self.export.is_some() {
             self.export_dialog(&ctx);
         } else {
             self.unsaved_dialog(&ctx);
@@ -642,6 +731,7 @@ impl eframe::App for Viewrs {
             return;
         }
         if self.annotation.editing() || self.dirty() || self.busy() || self.pending.is_some() {
+            self.settings = Default::default();
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if ctx.input(|input| input.viewport().minimized == Some(true)) {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
@@ -669,6 +759,7 @@ impl eframe::App for Viewrs {
     fn on_exit(&mut self) {
         self.canvas = Canvas::default();
         self.viewer.shutdown();
+        self.persistence.take();
     }
 }
 

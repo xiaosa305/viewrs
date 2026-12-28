@@ -1,6 +1,7 @@
 use eframe::egui::{self, Color32, MouseWheelUnit, Pos2, Rect, Vec2};
 use viewrs_core::{
-    FitMode, ImageSize, ScreenPoint, ScreenVec, ViewportSize, ViewportTransform, ZoomLimits,
+    FitMode, ImageSize, ScreenPoint, ScreenVec, ViewportSize, ViewportTransform, WheelBehavior,
+    ZoomLimits,
 };
 
 use super::document::EditSession;
@@ -133,12 +134,13 @@ impl View {
         image: ImageSize,
         mut action: Option<Action>,
         pan: bool,
-    ) {
+        wheel: Option<WheelBehavior>,
+    ) -> Option<egui::Key> {
         let canvas = response.rect;
         let center = canvas.size() * 0.5;
         if !response.enabled() {
             self.drag = None;
-            return;
+            return None;
         }
         if !pan {
             self.drag = None;
@@ -172,11 +174,12 @@ impl View {
         }
 
         if response.ctx.current_pass_index() != 0 {
-            return;
+            return None;
         }
         let click_dist = response
             .ctx
             .options(|options| options.input_options.max_click_dist);
+        let mut navigate = None;
         response.ctx.input(|input| {
             let anchor = input
                 .pointer
@@ -217,6 +220,20 @@ impl View {
                         {
                             continue;
                         }
+                        match wheel {
+                            Some(WheelBehavior::Zoom) => {}
+                            Some(WheelBehavior::Navigate) => {
+                                if delta.y != 0. {
+                                    navigate = Some(if delta.y > 0. {
+                                        egui::Key::ArrowLeft
+                                    } else {
+                                        egui::Key::ArrowRight
+                                    });
+                                }
+                                continue;
+                            }
+                            None => continue,
+                        }
                         let steps = f64::from(delta.y)
                             * match unit {
                                 MouseWheelUnit::Line => 1.0,
@@ -229,6 +246,7 @@ impl View {
                 }
             }
         });
+        navigate
     }
 }
 
@@ -270,7 +288,9 @@ impl Canvas {
         action: Option<Action>,
         pan: bool,
         compare: bool,
-    ) -> Rect {
+        wheel: Option<WheelBehavior>,
+    ) -> (Rect, Option<egui::Key>) {
+        let mut navigate = None;
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let canvas = response.rect;
@@ -281,7 +301,7 @@ impl Canvas {
         };
         painter.rect_filled(canvas, 0, fill);
         let Some(image) = image.filter(|_| canvas.is_positive()) else {
-            return canvas;
+            return (canvas, None);
         };
         let viewport = ViewportSize {
             width: canvas.width().into(),
@@ -292,7 +312,7 @@ impl Canvas {
             self.view = View::fit(image.size, viewport, ppp);
         }
         let Some(view) = &mut self.view else {
-            return canvas;
+            return (canvas, None);
         };
         view.resize(image.size, viewport, ppp);
         let (size, texture, transform) = if compare {
@@ -306,13 +326,13 @@ impl Canvas {
                 view.transform
             } else {
                 let Some(original) = View::fit(size, viewport, ppp) else {
-                    return canvas;
+                    return (canvas, None);
                 };
                 original.transform
             };
             (size, &image.original, transform)
         } else {
-            view.interact(&response, image.size, action, pan);
+            navigate = view.interact(&response, image.size, action, pan, wheel);
             (image.size, &image.texture, view.transform)
         };
         if let Some(bounds) = transform.image_bounds_in_screen(size) {
@@ -342,7 +362,7 @@ impl Canvas {
                 Color32::WHITE,
             );
         }
-        canvas
+        (canvas, navigate)
     }
 
     pub fn percent(&self) -> Option<f64> {
@@ -378,7 +398,7 @@ mod tests {
             let mut output = ctx.run_ui(input, |ui| {
                 let (response, _) =
                     ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
-                view.interact(&response, image, None, true);
+                view.interact(&response, image, None, true, Some(WheelBehavior::Zoom));
             });
             output.textures_delta.clear();
         }
