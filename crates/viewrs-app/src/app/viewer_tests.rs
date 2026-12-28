@@ -20,8 +20,8 @@ fn invalid_candidates_keep_texture_title_and_cursor_until_success() {
     let album = Album::new();
     let empty = Album::new();
     let missing = album.0.join("missing");
-    let bad = album.0.join("bad.svg");
-    fs::write(&bad, b"<svg/>").unwrap();
+    let bad = album.0.join("bad.txt");
+    fs::write(&bad, b"unsupported text").unwrap();
     let broken = album.0.join("broken.png");
     fs::write(&broken, b"broken").unwrap();
     album.image("图10.pbm");

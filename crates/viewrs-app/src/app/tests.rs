@@ -137,6 +137,7 @@ fn keyboard_cycles_background_and_window_level() {
     let mut app = Viewrs::new(
         AppConfig {
             language: Language::EnUs,
+            ..Default::default()
         },
         false,
         vec![],
@@ -1298,6 +1299,7 @@ fn confirmed_overwrite_keeps_opening_reference_and_reversible_working_document()
     let mut app = Viewrs::new(
         AppConfig {
             language: Language::EnUs,
+            ..Default::default()
         },
         false,
         vec![source.clone()],
