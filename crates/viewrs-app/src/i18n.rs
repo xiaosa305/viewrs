@@ -249,6 +249,24 @@ pub enum Key {
     HighContrast,
     Reset,
     ApplyColor,
+    ExifTitle,
+    ExifLoading,
+    ExifReadFailed,
+    ExifMissing,
+    ExifInvalid,
+    ExifMake,
+    ExifModel,
+    ExifDate,
+    ExifExposure,
+    ExifAperture,
+    ExifIso,
+    ExifFocal,
+    ExifLens,
+    ExifOrientation,
+    ExifGps,
+    ExifEntries,
+    StripExif,
+    ExportNoExif,
     ScanError,
 }
 
@@ -501,6 +519,24 @@ impl Key {
         Self::HighContrast,
         Self::Reset,
         Self::ApplyColor,
+        Self::ExifTitle,
+        Self::ExifLoading,
+        Self::ExifReadFailed,
+        Self::ExifMissing,
+        Self::ExifInvalid,
+        Self::ExifMake,
+        Self::ExifModel,
+        Self::ExifDate,
+        Self::ExifExposure,
+        Self::ExifAperture,
+        Self::ExifIso,
+        Self::ExifFocal,
+        Self::ExifLens,
+        Self::ExifOrientation,
+        Self::ExifGps,
+        Self::ExifEntries,
+        Self::StripExif,
+        Self::ExportNoExif,
         Self::ScanError,
     ];
 }
@@ -817,6 +853,27 @@ pub fn text(language: Language, key: Key) -> &'static str {
         Key::HighContrast => ("高对比度", "High contrast"),
         Key::Reset => ("重置", "Reset"),
         Key::ApplyColor => ("是否应用调色预览？", "Apply the color preview?"),
+        Key::ExifTitle => ("EXIF 信息", "EXIF metadata"),
+        Key::ExifReadFailed => ("无法读取 EXIF", "Could not read EXIF."),
+        Key::ExifLoading => ("正在读取 EXIF…", "Reading EXIF..."),
+        Key::ExifMissing => ("无 EXIF 信息", "No EXIF metadata"),
+        Key::ExifInvalid => (
+            "EXIF 信息损坏或无法解析",
+            "Invalid or unreadable EXIF metadata",
+        ),
+        Key::ExifMake => ("相机厂商", "Camera make"),
+        Key::ExifModel => ("相机型号", "Camera model"),
+        Key::ExifDate => ("拍摄时间", "Date taken"),
+        Key::ExifExposure => ("快门（秒）", "Exposure time (s)"),
+        Key::ExifAperture => ("光圈 (f/)", "Aperture (f/)"),
+        Key::ExifIso => ("感光度 (ISO)", "ISO"),
+        Key::ExifFocal => ("焦距（毫米）", "Focal length (mm)"),
+        Key::ExifLens => ("镜头型号", "Lens model"),
+        Key::ExifOrientation => ("方向（EXIF 代码）", "Orientation (EXIF code)"),
+        Key::ExifGps => ("GPS 纬度、经度 (°)", "GPS latitude, longitude (degrees)"),
+        Key::ExifEntries => ("全部 EXIF 字段", "All EXIF fields"),
+        Key::StripExif => ("清除 EXIF", "Remove EXIF"),
+        Key::ExportNoExif => ("导出时将移除 EXIF", "EXIF will be removed on export."),
         Key::ScanError => ("无法读取同目录的其他图片", "Cannot list neighboring images"),
     };
     match language {
@@ -829,7 +886,6 @@ pub fn chinese_labels() -> Vec<&'static str> {
     Key::ALL
         .iter()
         .copied()
-        .filter(|key| !matches!(key, Key::DisabledSwitch | Key::FontUnavailable))
         .flat_map(|key| [text(Language::ZhCn, key), text(Language::EnUs, key)])
         .filter(|label| !label.is_ascii())
         .collect()
@@ -842,17 +898,15 @@ mod tests {
     #[test]
     fn all_keys_are_unique_translated_and_visible_chinese_is_probed() {
         let labels = chinese_labels();
+        assert_eq!(Key::ALL.len(), Key::ScanError as usize + 1);
         for (i, &key) in Key::ALL.iter().enumerate() {
+            assert_eq!(key as usize, i, "{key:?}");
             assert!(!Key::ALL[..i].contains(&key));
             let zh = text(Language::ZhCn, key);
             let en = text(Language::EnUs, key);
             assert!(!zh.trim().is_empty() && !en.trim().is_empty());
             assert_ne!(zh, en);
-            if !matches!(key, Key::DisabledSwitch | Key::FontUnavailable) {
-                for label in [zh, en] {
-                    assert!(label.is_ascii() || labels.contains(&label));
-                }
-            }
+            assert!(zh.is_ascii() || labels.contains(&zh));
             assert!(en.is_ascii());
         }
     }

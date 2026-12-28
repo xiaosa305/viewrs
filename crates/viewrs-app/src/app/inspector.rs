@@ -1,5 +1,6 @@
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -8,7 +9,9 @@ use eframe::egui::{self, Color32};
 use viewrs_core::{CancelToken, ImageSize, Language, RgbaBuffer, ScreenPoint, ViewportTransform};
 use viewrs_edit::{PixelSample, RgbHistogram, compute_histogram_with_cancel, sample_pixel};
 
-use super::document::CommittedPixels;
+use super::document::{CommittedPixels, Snapshot};
+
+mod exif;
 use crate::{
     i18n::{Key, text},
     platform::{Platform, System},
@@ -166,6 +169,7 @@ pub(super) struct Inspector {
     pub(super) open: bool,
     pub(super) picking: bool,
     histogram: Histogram,
+    exif: exif::ExifPanel,
     copy: Option<Task<()>>,
     copy_error: Option<Key>,
 }
@@ -177,23 +181,31 @@ impl Inspector {
         language: Language,
         source: Option<CommittedPixels>,
         playing: bool,
-    ) {
+        exif_source: Option<&Arc<Snapshot>>,
+        can_strip: bool,
+    ) -> bool {
+        self.exif.update(ui.ctx(), exif_source);
         self.histogram
             .update(ui.ctx(), source.filter(|_| self.open));
         if !self.open {
-            return;
+            return false;
         }
         let width = (ui.available_width() * 0.46).min(288.0);
         egui::Panel::right("inspector")
             .resizable(false)
             .exact_size(width)
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.heading(text(language, Key::Inspector));
-                    ui.separator();
-                    self.histogram.draw(ui, language, playing);
-                });
-            });
+                egui::ScrollArea::vertical()
+                    .show(ui, |ui| {
+                        ui.heading(text(language, Key::Inspector));
+                        ui.separator();
+                        self.histogram.draw(ui, language, playing);
+                        ui.separator();
+                        self.exif.draw(ui, language, can_strip)
+                    })
+                    .inner
+            })
+            .inner
     }
 
     pub(super) fn pick(

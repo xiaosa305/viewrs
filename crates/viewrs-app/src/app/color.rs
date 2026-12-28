@@ -71,7 +71,7 @@ struct Preview {
 
 pub(super) enum AfterColor {
     Guard(PendingAction),
-    Export,
+    Export(bool),
     Copy,
     History(bool),
     Annotation(bool),
@@ -222,7 +222,7 @@ impl Viewrs {
         self.cancel_color();
         match action {
             Some(AfterColor::Guard(action)) => self.request(ctx, action),
-            Some(AfterColor::Export) => self.open_export(ctx),
+            Some(AfterColor::Export(strip_only)) => self.export_with_policy(ctx, strip_only),
             Some(AfterColor::Copy) => self.copy_image(ctx),
             Some(AfterColor::History(redo)) => self.history(ctx, redo),
             Some(AfterColor::Annotation(enabled)) => self.set_annotating(ctx, enabled),

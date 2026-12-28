@@ -204,6 +204,7 @@ impl CommittedPixels {
 
 pub(super) struct EditSession {
     pub source: Arc<Snapshot>,
+    pub exif_removed: bool,
     pub size: ImageSize,
     pub texture: egui::TextureHandle,
     pub original: egui::TextureHandle,
@@ -219,6 +220,7 @@ impl EditSession {
         let source = Arc::new(source);
         Self {
             size: source.size(),
+            exif_removed: false,
             source,
             original: texture.clone(),
             texture,
@@ -283,7 +285,12 @@ impl EditSession {
             .or(self.preview.as_ref())
     }
 
-    pub fn start(&mut self, ctx: &egui::Context, job: Job) -> Result<(), Key> {
+    pub fn start(&mut self, ctx: &egui::Context, mut job: Job) -> Result<(), Key> {
+        if self.exif_removed
+            && let Job::Export { request, .. } = &mut job
+        {
+            request.options.exif_policy = viewrs_codec::ExifPolicy::Strip;
+        }
         self.dirty_before_job = self.is_dirty();
         let preview = self
             .working
@@ -297,6 +304,14 @@ impl EditSession {
 
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<Result<JobOutput, Key>> {
         let result = self.worker.poll(ctx, &mut self.working)?;
+        if let Ok(JobOutput::Saved {
+            original: true,
+            outcome,
+        }) = &result
+            && !outcome.exif_preserved
+        {
+            self.exif_removed = true;
+        }
         self.preview = None;
         Some(result)
     }

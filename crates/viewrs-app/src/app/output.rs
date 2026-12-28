@@ -8,18 +8,30 @@ use crate::platform::annotation_fonts;
 
 impl Viewrs {
     pub(super) fn open_export(&mut self, ctx: &egui::Context) {
+        self.export_with_policy(ctx, false);
+    }
+
+    pub(super) fn export_with_policy(&mut self, ctx: &egui::Context, strip_only: bool) {
+        if strip_only
+            && !self
+                .session()
+                .is_some_and(|session| !session.exif_removed && session.source.raw_exif().is_some())
+        {
+            return;
+        }
+
         if self.busy() || self.viewer.loading() || self.export.is_some() || self.pixel.modal() {
             return;
         }
         if self.color.open {
-            self.leave_color(ctx, super::color::AfterColor::Export);
+            self.leave_color(ctx, super::color::AfterColor::Export(strip_only));
             return;
         }
         if self.snapshot_action.is_some() {
             return;
         }
         if self.needs_snapshot(ctx) {
-            self.defer_snapshot(ctx, super::media::SnapshotAction::Export);
+            self.defer_snapshot(ctx, super::media::SnapshotAction::Export(strip_only));
             return;
         }
         self.commit_text(ctx);
@@ -30,6 +42,7 @@ impl Viewrs {
             self.notice = None;
             let mut dialog = ExportDialog::new(&image.path, image.session.source.format());
             dialog.animated = image.session.source.animated();
+            dialog.strip_only = strip_only || image.session.exif_removed;
             self.export = Some(dialog);
             ctx.request_repaint();
         }
@@ -157,7 +170,7 @@ impl Viewrs {
                 }
             }
             Ok(JobOutput::Copied) => self.success(ctx, Key::Copied),
-            Ok(JobOutput::Saved(outcome)) => {
+            Ok(JobOutput::Saved { outcome, .. }) => {
                 self.export = None;
                 self.success(ctx, exif_message(outcome.exif_status));
             }

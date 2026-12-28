@@ -705,7 +705,20 @@ impl Viewrs {
             .current_image
             .as_ref()
             .is_some_and(viewer::LoadedImage::playing);
-        self.inspector.show(ui, language, source, playing);
+        let metadata = self
+            .viewer
+            .current_image
+            .as_ref()
+            .filter(|image| !image.session.exif_removed && !self.viewer.loading())
+            .map(|image| &image.session.source);
+        let can_strip = self.editable() && !self.comparing;
+        if self
+            .inspector
+            .show(ui, language, source, playing, metadata, can_strip)
+            && can_strip
+        {
+            self.export_with_policy(&ctx, true);
+        }
         self.sync_title(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)

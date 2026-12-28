@@ -115,7 +115,10 @@ pub(super) enum JobOutput {
     Picked(Option<PathBuf>),
     Copied,
     Confirm(ExportRequest),
-    Saved(ExportOutcome),
+    Saved {
+        outcome: ExportOutcome,
+        original: bool,
+    },
 }
 
 fn check_cancel(cancel: &CancelToken) -> Result<(), Key> {
@@ -206,7 +209,10 @@ impl Job {
                 if let Some(work) = working {
                     work.history.mark_saved();
                 }
-                Ok(JobOutput::Saved(outcome))
+                Ok(JobOutput::Saved {
+                    outcome,
+                    original: request.original,
+                })
             }
             Self::Prepare => {
                 let pixels = source_image.as_rgba_buffer()?;

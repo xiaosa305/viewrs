@@ -10,7 +10,7 @@ pub(super) enum SnapshotAction {
     Color,
     Tools(PixelTools),
     Copy,
-    Export,
+    Export(bool),
 }
 
 pub(super) struct Playback {
@@ -341,7 +341,7 @@ impl Viewrs {
             Some(SnapshotAction::Annotate) => self.set_annotating(ctx, true),
             Some(SnapshotAction::Color) => self.begin_color(ctx),
             Some(SnapshotAction::Copy) => self.copy_image(ctx),
-            Some(SnapshotAction::Export) => self.open_export(ctx),
+            Some(SnapshotAction::Export(strip_only)) => self.export_with_policy(ctx, strip_only),
             Some(SnapshotAction::Tools(tools)) => {
                 self.pixel = tools;
                 self.freeze_media();
