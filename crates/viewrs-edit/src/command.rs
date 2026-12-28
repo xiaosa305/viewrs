@@ -1,7 +1,8 @@
 use viewrs_core::{CancelToken, Command, ImageSize, PixelRect, RgbaBuffer};
 
 use crate::{
-    EditError, FlipAxis, PixelRegion, QuarterTurn, ResampleFilter, check_cancelled,
+    ColorAdjustments, EditError, FilterPreset, FlipAxis, PixelRegion, QuarterTurn, ResampleFilter,
+    apply_color_adjustments_with_cancel, apply_filter_preset_with_cancel, check_cancelled,
     crop_with_cancel, flip_with_cancel,
     local::{blur_patch, mosaic_patch},
     resize, rotate_with_cancel,
@@ -78,6 +79,24 @@ impl EditCommand {
         cancel: &CancelToken,
     ) -> Result<Self, EditError> {
         let result = resize(source, size, filter, cancel)?;
+        Ok(Self::new(source, Operation::Replace(result)))
+    }
+
+    pub fn color_adjust(
+        source: &RgbaBuffer,
+        adjustments: &ColorAdjustments,
+        cancel: &CancelToken,
+    ) -> Result<Self, EditError> {
+        let result = apply_color_adjustments_with_cancel(source, adjustments, cancel)?;
+        Ok(Self::new(source, Operation::Replace(result)))
+    }
+
+    pub fn filter_preset(
+        source: &RgbaBuffer,
+        preset: FilterPreset,
+        cancel: &CancelToken,
+    ) -> Result<Self, EditError> {
+        let result = apply_filter_preset_with_cancel(source, preset, cancel)?;
         Ok(Self::new(source, Operation::Replace(result)))
     }
 

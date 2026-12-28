@@ -1,5 +1,7 @@
 //! 像素编辑管线。
 
+mod analysis;
+mod color;
 mod command;
 mod geometry;
 mod local;
@@ -8,6 +10,11 @@ mod resize;
 use std::fmt;
 use viewrs_core::{CancelToken, PixelError};
 
+pub use analysis::{PixelSample, RgbHistogram, compute_histogram_with_cancel, sample_pixel};
+pub use color::{
+    ColorAdjustments, FilterPreset, apply_color_adjustments_with_cancel,
+    apply_filter_preset_with_cancel,
+};
 pub use command::EditCommand;
 pub use geometry::{
     AspectRatio, FlipAxis, QuarterTurn, constrain_crop, crop, crop_with_cancel, flip,
