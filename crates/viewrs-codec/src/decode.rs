@@ -16,6 +16,15 @@ pub fn decode_path(
     limits: &DecodeLimits,
     cancel: &CancelToken,
 ) -> Result<DecodedImage, DecodeError> {
+    let (bytes, hint) = read_input(path, limits, cancel)?;
+    decode_bytes(&bytes, hint, limits, cancel)
+}
+
+pub(crate) fn read_input(
+    path: &Path,
+    limits: &DecodeLimits,
+    cancel: &CancelToken,
+) -> Result<(Vec<u8>, Option<ImageFormat>), DecodeError> {
     check_cancelled(cancel)?;
     let io_error = |source| DecodeError::Io {
         path: Some(path.to_owned()),
@@ -33,7 +42,7 @@ pub fn decode_path(
         .extension()
         .and_then(|ext| ext.to_str())
         .and_then(ImageFormat::from_extension);
-    decode_bytes(&bytes, hint, limits, cancel)
+    Ok((bytes, hint))
 }
 
 pub fn decode_bytes(
@@ -42,24 +51,15 @@ pub fn decode_bytes(
     limits: &DecodeLimits,
     cancel: &CancelToken,
 ) -> Result<DecodedImage, DecodeError> {
-    check_cancelled(cancel)?;
-    if bytes.len() as u64 > limits.max_alloc_bytes {
-        return Err(DecodeError::LimitExceeded);
-    }
-    let mut reader = ImageReader::new(Cursor::new(bytes))
-        .with_guessed_format()
-        .map_err(|source| DecodeError::Io { path: None, source })?;
-    let format = match reader.format() {
-        Some(guessed) => ImageFormat::from_format(guessed),
-        None => hint_format,
-    }
-    .ok_or(DecodeError::UnsupportedFormat)?;
-    reader.set_format(format.format());
-    let mut bounds = Limits::default();
-    bounds.max_image_width = Some(limits.max_width);
-    bounds.max_image_height = Some(limits.max_height);
-    bounds.max_alloc = Some(limits.max_alloc_bytes);
-    reader.limits(bounds);
+    let format = detect_format(bytes, hint_format, limits, cancel)?;
+    let native = match format {
+        ImageFormat::Avif => return guarded_decode(|| crate::avif::decode(bytes, limits, cancel)),
+        ImageFormat::Jxl => return guarded_decode(|| crate::jxl::decode(bytes, limits, cancel)),
+        ImageFormat::Svg => return crate::svg::decode(bytes, limits, cancel),
+        _ => format.format().ok_or(DecodeError::UnsupportedFormat)?,
+    };
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), native);
+    reader.limits(image_limits(limits));
     let mut decoder = reader.into_decoder().map_err(decode_error)?;
     check_cancelled(cancel)?;
 
@@ -77,16 +77,7 @@ pub fn decode_bytes(
     let raw_exif = decoder.exif_metadata().unwrap_or(None);
     check_cancelled(cancel)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    if matches!(
-        orientation,
-        Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH
-    ) && (width > limits.max_height || height > limits.max_width)
-    {
-        return Err(DecodeError::LimitExceeded);
-    }
+    check_orientation(width, height, orientation, limits)?;
     check_cancelled(cancel)?;
     let mut image = DynamicImage::from_decoder(decoder).map_err(decode_error)?;
     check_cancelled(cancel)?;
@@ -110,9 +101,98 @@ pub fn decode_bytes(
     })
 }
 
-fn decode_error(error: ImageError) -> DecodeError {
+pub(crate) fn detect_format(
+    bytes: &[u8],
+    hint_format: Option<ImageFormat>,
+    limits: &DecodeLimits,
+    cancel: &CancelToken,
+) -> Result<ImageFormat, DecodeError> {
+    check_cancelled(cancel)?;
+    if bytes.len() as u64 > limits.max_alloc_bytes {
+        return Err(DecodeError::LimitExceeded);
+    }
+    if matches!(bytes.get(4..12), Some(b"ftypavif" | b"ftypavis")) {
+        return Ok(ImageFormat::Avif);
+    }
+    if bytes.starts_with(b"\xff\x0a") || bytes.starts_with(b"\0\0\0\x0cJXL ") {
+        return Ok(ImageFormat::Jxl);
+    }
+    let xml = bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(bytes)
+        .trim_ascii_start();
+    if xml.starts_with(b"<svg")
+        || (xml.starts_with(b"<?xml") && xml.windows(4).any(|part| part == b"<svg"))
+    {
+        return Ok(ImageFormat::Svg);
+    }
+    let reader = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|source| DecodeError::Io { path: None, source })?;
+    match reader.format() {
+        Some(guessed) => ImageFormat::from_format(guessed),
+        None => hint_format,
+    }
+    .ok_or(DecodeError::UnsupportedFormat)
+}
+
+pub(crate) fn image_limits(limits: &DecodeLimits) -> Limits {
+    let mut bounds = Limits::default();
+    bounds.max_image_width = Some(limits.max_width);
+    bounds.max_image_height = Some(limits.max_height);
+    bounds.max_alloc = Some(limits.max_alloc_bytes);
+    bounds
+}
+
+pub(crate) fn check_orientation(
+    width: u32,
+    height: u32,
+    orientation: Orientation,
+    limits: &DecodeLimits,
+) -> Result<(), DecodeError> {
+    if matches!(
+        orientation,
+        Orientation::Rotate90
+            | Orientation::Rotate270
+            | Orientation::Rotate90FlipH
+            | Orientation::Rotate270FlipH
+    ) && (width > limits.max_height || height > limits.max_width)
+    {
+        return Err(DecodeError::LimitExceeded);
+    }
+    Ok(())
+}
+
+pub(crate) fn decode_error(error: ImageError) -> DecodeError {
     match error {
         ImageError::Limits(_) => DecodeError::LimitExceeded,
         _ => DecodeError::DecodeFailed(error.to_string()),
     }
+}
+
+// Isolate third-party parser/render panics from worker threads on malformed data.
+pub(crate) fn guarded_decode<T>(
+    decode: impl FnOnce() -> Result<T, DecodeError> + std::panic::UnwindSafe,
+) -> Result<T, DecodeError> {
+    std::panic::catch_unwind(decode)
+        .map_err(|_| DecodeError::DecodeFailed("decoder rejected malformed data".into()))?
+}
+
+pub(crate) fn unpremultiply(rgba: &mut [u8], cancel: &CancelToken) -> Result<(), DecodeError> {
+    for chunk in rgba.chunks_mut(64 * 1024) {
+        check_cancelled(cancel)?;
+        for pixel in chunk.as_chunks_mut::<4>().0 {
+            match pixel[3] {
+                0 => pixel.fill(0),
+                255 => {}
+                alpha => {
+                    let a = u16::from(alpha);
+                    for channel in &mut pixel[..3] {
+                        *channel = ((u16::from(*channel) * 255 + a / 2) / a).min(255) as u8;
+                    }
+                }
+            }
+        }
+    }
+    check_cancelled(cancel)
 }

@@ -1,7 +1,8 @@
 use viewrs_core::{CancelToken, Command, CommandStack, ImageSize, PixelRect, RgbaBuffer};
 use viewrs_edit::{
-    EditCommand, EditError, FlipAxis, PixelRegion, QuarterTurn, ResampleFilter, apply_blur,
-    apply_mosaic, crop, flip, resize, rotate,
+    ColorAdjustments, EditCommand, EditError, FilterPreset, FlipAxis, PixelRegion, QuarterTurn,
+    ResampleFilter, apply_blur, apply_color_adjustments_with_cancel,
+    apply_filter_preset_with_cancel, apply_mosaic, crop, flip, resize, rotate,
 };
 
 const RECT: PixelRect = PixelRect {
@@ -66,6 +67,31 @@ fn whole_image_commands_account_for_only_the_inactive_buffer() -> Result<(), Edi
         resize(&source, size, filter, &token)?,
         80,
         168,
+    )
+}
+
+#[test]
+fn color_and_preset_commands_swap_one_whole_buffer() -> Result<(), EditError> {
+    let source = sample()?;
+    let token = CancelToken::new();
+    let settings = ColorAdjustments {
+        brightness: 10.0,
+        sharpen: 40.0,
+        ..Default::default()
+    };
+    round_trip(
+        EditCommand::color_adjust(&source, &settings, &token)?,
+        &source,
+        apply_color_adjustments_with_cancel(&source, &settings, &token)?,
+        80,
+        80,
+    )?;
+    round_trip(
+        EditCommand::filter_preset(&source, FilterPreset::Sepia, &token)?,
+        &source,
+        apply_filter_preset_with_cancel(&source, FilterPreset::Sepia, &token)?,
+        80,
+        80,
     )
 }
 

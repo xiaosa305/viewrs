@@ -8,7 +8,7 @@ use crate::natural_cmp;
 pub fn is_supported_image_extension(extension: &str) -> bool {
     [
         "jpg", "jpeg", "png", "bmp", "tif", "tiff", "ico", "tga", "pnm", "pbm", "pgm", "ppm",
-        "pam", "qoi", "gif", "webp",
+        "pam", "qoi", "gif", "webp", "svg", "avif", "jxl",
     ]
     .iter()
     .any(|candidate| extension.eq_ignore_ascii_case(candidate))
@@ -191,7 +191,7 @@ mod tests {
     fn filters_all_supported_extensions_without_reading_files() {
         let extensions = [
             "JpG", "JpeG", "PnG", "BmP", "TiF", "TifF", "IcO", "TgA", "PnM", "PbM", "PgM", "PpM",
-            "PaM", "QoI", "GiF", "WebP",
+            "PaM", "QoI", "GiF", "WebP", "SvG", "AViF", "JxL",
         ];
         for ext in extensions {
             for spelling in [
@@ -205,7 +205,16 @@ mod tests {
                 ))));
             }
         }
-        for name in ["x.jpg.txt", "x.svg", "x", "x.", ".png", "x.png ", "x.png/y"] {
+        for name in [
+            "x.jpg.txt",
+            "x.raw",
+            "x.apng",
+            "x",
+            "x.",
+            ".png",
+            "x.png ",
+            "x.png/y",
+        ] {
             assert!(!is_supported_image_path(Path::new(name)));
         }
     }
