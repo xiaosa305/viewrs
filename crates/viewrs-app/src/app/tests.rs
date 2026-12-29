@@ -544,6 +544,78 @@ fn keyboard_history_round_trip_and_pending_navigation() {
 }
 
 #[test]
+fn ipc_focus_and_ordered_opens_respect_inline_text_and_pending_guard() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    start_text(&ctx, &mut app);
+    let mut mock = eframe::Frame::_new_kittest();
+    app.instance.enqueue(Vec::new()).unwrap();
+    let logic = ctx.run_logic(&egui::RawInput::default(), |ctx| {
+        eframe::App::logic(&mut app, ctx, &mut mock)
+    });
+    let commands = &logic.viewport_commands[&egui::ViewportId::ROOT];
+    assert!(commands.contains(&ViewportCommand::Minimized(false)));
+    assert!(commands.contains(&ViewportCommand::Focus));
+    app.poll_instance(&ctx);
+    assert!(app.annotation.editing() && app.pending.is_none());
+    let first = vec![album.0.join("1.pbm")];
+    let second = vec![album.0.join("2.pbm")];
+    app.instance.enqueue(first.clone()).unwrap();
+    app.instance.enqueue(second.clone()).unwrap();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            events: vec![egui::Event::Paste("Y".into())],
+            ..Default::default()
+        },
+        |ui| {
+            eframe::App::logic(&mut app, ui.ctx(), &mut mock);
+            app.show(ui);
+        },
+    );
+    output.textures_delta.clear();
+    assert!(app.dirty() && !app.viewer.loading());
+    let items = app.session().unwrap().annotations().unwrap().annotations();
+    assert!(matches!(&items[0].kind, AnnotationKind::TextBox{text,..} if text=="Bt+01Y"));
+    app.poll_instance(&ctx);
+    assert!(matches!(&app.pending, Some(PendingAction::Open(paths)) if paths == &first));
+    app.pending = None;
+    app.poll_instance(&ctx);
+    assert!(matches!(&app.pending, Some(PendingAction::Open(paths)) if paths == &second));
+}
+
+#[test]
+fn ipc_close_preserves_accepted_requests_and_rejects_late_arrivals() {
+    let ctx = egui::Context::default();
+    let mut app = Viewrs::new(Default::default(), false, vec![], ctx.clone(), 8192).unwrap();
+    let mut mock = eframe::Frame::_new_kittest();
+    let mut input = egui::RawInput::default();
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    app.instance.enqueue(vec!["a.png".into()]).unwrap();
+    let logic = ctx.run_logic(&input, |ctx| eframe::App::logic(&mut app, ctx, &mut mock));
+    assert!(
+        logic.viewport_commands[&egui::ViewportId::ROOT].contains(&ViewportCommand::CancelClose)
+    );
+    app.pending = Some(PendingAction::Close);
+    let logic = ctx.run_logic(&Default::default(), |ctx| app.resume_pending(ctx));
+    assert!(
+        !logic
+            .viewport_commands
+            .values()
+            .flatten()
+            .any(|c| *c == ViewportCommand::Close)
+    );
+    assert!(app.instance.next_paths().is_some());
+    let _ = ctx.run_logic(&input, |ctx| eframe::App::logic(&mut app, ctx, &mut mock));
+    assert!(app.instance.enqueue(vec!["b.png".into()]).is_err());
+}
+
+#[test]
 fn dirty_close_is_vetoed_and_resumes_only_after_discard() {
     let ctx = egui::Context::default();
     let album = Album::new();
@@ -592,6 +664,7 @@ fn dirty_close_is_vetoed_and_resumes_only_after_discard() {
             .iter()
             .any(|command| matches!(command, ViewportCommand::Close))
     );
+    assert!(app.instance.enqueue(Vec::new()).is_err());
     assert!(!app.dirty());
 }
 

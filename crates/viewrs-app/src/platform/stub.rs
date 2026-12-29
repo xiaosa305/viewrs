@@ -10,7 +10,28 @@ use super::Platform;
 
 pub struct System;
 
+impl System {
+    pub(crate) fn start_instance(
+        _config: Option<&Path>,
+        _paths: &[PathBuf],
+    ) -> io::Result<Option<super::Instance>> {
+        Ok(Some(super::Instance::default()))
+    }
+}
+
 impl Platform for System {
+    fn fetch_latest_release() -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn open_default_apps_settings() -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn open_external_url(_url: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     fn chinese_font(_labels: &[&str]) -> Option<FontData> {
         None
     }

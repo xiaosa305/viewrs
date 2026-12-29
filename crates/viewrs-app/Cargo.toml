@@ -11,12 +11,16 @@ path = "src/main.rs"
 
 [dependencies]
 eframe.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 viewrs-core.workspace = true
 viewrs-codec.workspace = true
 viewrs-edit.workspace = true
 viewrs-annotate.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+ureq.workspace = true
+interprocess.workspace = true
 arboard.workspace = true
 rfd.workspace = true
 

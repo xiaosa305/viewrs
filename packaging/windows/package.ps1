@@ -62,19 +62,33 @@ if (!(Test-Path -LiteralPath $binary -PathType Leaf)) {
 }
 
 $name = "viewrs-$version-windows-x64-portable"
+$zip = Join-Path $output "$name.zip"
 $staging = Join-Path $output "staging-$([guid]::NewGuid())"
 $portable = Join-Path $staging $name
 New-Item -ItemType Directory -Path $portable | Out-Null
 try {
     Copy-Item -LiteralPath $binary, (Join-Path $root "LICENSE") -Destination $portable
-    Compress-Archive -LiteralPath $portable -DestinationPath (Join-Path $output "$name.zip") -Force
+    New-Item -ItemType File -Path (Join-Path $portable "portable") | Out-Null
+    Compress-Archive -LiteralPath $portable -DestinationPath $zip -Force
 } finally {
     Remove-Item -LiteralPath $staging -Recurse -Force
 }
 
+$artifacts = @($zip)
 if (!$SkipInstaller) {
     & $IsccPath "/DAppVersion=$version" "/DBinaryPath=$binary" "/DOutputDir=$output" "$PSScriptRoot\viewrs.iss"
     if ($LASTEXITCODE -ne 0) {
         throw "ISCC.exe failed with exit code $LASTEXITCODE"
     }
+    $artifacts += Join-Path $output "viewrs-$version-windows-x64-setup.exe"
 }
+
+$checksums = foreach ($artifact in $artifacts) {
+    $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash  $([System.IO.Path]::GetFileName($artifact))"
+}
+[System.IO.File]::WriteAllText(
+    (Join-Path $output "SHA256SUMS.txt"),
+    ($checksums -join "`n") + "`n",
+    [System.Text.UTF8Encoding]::new($false)
+)

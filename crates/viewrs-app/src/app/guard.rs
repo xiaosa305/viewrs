@@ -44,7 +44,10 @@ impl Viewrs {
             Some(PendingAction::Open(paths)) => self.viewer.open(paths),
             Some(PendingAction::Navigate(key)) => self.viewer.navigate(key),
             Some(PendingAction::Select(index)) => self.viewer.select(index),
-            Some(PendingAction::Close) => ctx.send_viewport_cmd(ViewportCommand::Close),
+            Some(PendingAction::Close) if self.instance.begin_close() => {
+                ctx.send_viewport_cmd(ViewportCommand::Close)
+            }
+            Some(PendingAction::Close) => ctx.request_repaint(),
             None => {}
         }
     }
