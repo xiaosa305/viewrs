@@ -1965,9 +1965,23 @@ fn remove_exif_copy_and_confirmed_overwrite_keep_edits_and_prevent_restoring_old
     app.edit(&ctx, EditRequest::Rotate(viewrs_edit::QuarterTurn::Cw90));
     settle_job(&ctx, &mut app);
     app.inspector.open = true;
-    frame(&ctx, &mut app, None, false);
-    frame(&ctx, &mut app, None, false);
-    click_tool(&ctx, &mut app, Key::StripExif);
+    let click_strip_exif = |app: &mut Viewrs| {
+        // The histogram expands above the button when its background task finishes.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let channel = text(app.language(), Key::RedChannel);
+        loop {
+            let output = canvas_input(&ctx, app, Vec::new());
+            if output.shapes.iter().any(
+                |shape| matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == channel),
+            ) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "histogram did not appear");
+            std::thread::yield_now();
+        }
+        click_tool(&ctx, app, Key::StripExif);
+    };
+    click_strip_exif(&mut app);
     assert!(app.export.as_ref().unwrap().strip_only);
     frame(&ctx, &mut app, None, false);
     click_tool(&ctx, &mut app, Key::Export);
@@ -1976,8 +1990,7 @@ fn remove_exif_copy_and_confirmed_overwrite_keep_edits_and_prevent_restoring_old
     assert_eq!(fs::read(&path).unwrap(), original_file);
     assert!(!has_exif(&album.0.join("photo-edited.png")));
     assert!(!app.session().unwrap().exif_removed);
-    frame(&ctx, &mut app, None, false);
-    click_tool(&ctx, &mut app, Key::StripExif);
+    click_strip_exif(&mut app);
     frame(&ctx, &mut app, None, false);
     click_tool(&ctx, &mut app, Key::OverwriteSource);
     settle_job(&ctx, &mut app);
