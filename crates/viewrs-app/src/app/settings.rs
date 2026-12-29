@@ -4,6 +4,44 @@ use viewrs_core::{
     WheelBehavior,
 };
 
+use crate::platform::{Platform, System};
+
+#[derive(Default)]
+pub(super) struct Launcher {
+    worker: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+    failed: bool,
+}
+
+impl Launcher {
+    fn start(&mut self, ctx: &egui::Context) {
+        if self.worker.is_some() {
+            return;
+        }
+        self.worker = std::thread::Builder::new()
+            .name("viewrs-default-apps".into())
+            .spawn(System::open_default_apps_settings)
+            .ok();
+        self.failed = self.worker.is_none();
+        ctx.request_repaint();
+    }
+
+    pub(super) fn poll(&mut self, ctx: &egui::Context) {
+        if self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        } else if let Some(worker) = self.worker.take() {
+            self.failed = !matches!(worker.join(), Ok(Ok(())));
+        }
+    }
+}
+
+impl Drop for Launcher {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
 const KEY_MAP: &[(InputKey, ConfigKey, Key)] = &[
     (
         InputKey::ArrowLeft,
@@ -325,6 +363,18 @@ impl Viewrs {
                                 .changed();
                         }
                     });
+                    if ui
+                        .add_enabled(
+                            self.launcher.worker.is_none(),
+                            egui::Button::new(label(Key::DefaultApps)),
+                        )
+                        .clicked()
+                    {
+                        self.launcher.start(ctx);
+                    }
+                    if self.launcher.failed {
+                        ui.label(label(Key::DefaultAppsFailed));
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.label(label(Key::Wheel));
                         for (behavior, key) in [

@@ -17,6 +17,9 @@ viewrs-edit.workspace = true
 viewrs-annotate.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+serde.workspace = true
+serde_json.workspace = true
+interprocess.workspace = true
 arboard.workspace = true
 rfd.workspace = true
 

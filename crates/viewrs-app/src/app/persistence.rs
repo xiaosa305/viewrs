@@ -88,6 +88,16 @@ impl Persistence {
         }
     }
 
+    pub(crate) fn wait_initial(&mut self) -> AppConfig {
+        let state = self
+            .shared
+            .changed
+            .wait_while(self.shared.lock(), |state| state.loaded.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        drop(state);
+        self.initial()
+    }
+
     pub(crate) fn initial(&mut self) -> AppConfig {
         let loaded = self.shared.lock().loaded.take();
         self.ready |= loaded.is_some();

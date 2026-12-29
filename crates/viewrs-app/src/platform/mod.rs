@@ -19,10 +19,113 @@ pub use stub::System;
 pub use windows::System;
 
 pub trait Platform {
+    fn open_default_apps_settings() -> io::Result<()>;
+    #[allow(dead_code)]
+    fn open_external_url(url: &str) -> io::Result<()>;
     fn chinese_font(labels: &[&str]) -> Option<FontData>;
     fn pick_save_path(suggested: &Path, extension: &str) -> Option<PathBuf>;
     fn copy_text_to_clipboard(text: &str) -> io::Result<()>;
     fn copy_rgba_to_clipboard(pixels: &RgbaBuffer) -> io::Result<()>;
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn valid_project_url(url: &str) -> bool {
+    url.strip_prefix("https://github.com/xiaosa305/viewrs/")
+        .is_some_and(|path| {
+            path.is_empty()
+                || path.split('/').all(|segment| {
+                    !matches!(segment, "" | "." | "..")
+                        && segment
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-._~+".contains(&b))
+                })
+        })
+}
+
+#[derive(Default)]
+pub(crate) struct Instance {
+    inbox: Arc<std::sync::Mutex<Inbox>>,
+    #[cfg(windows)]
+    _listener: Option<windows::Listener>,
+}
+
+#[derive(Default)]
+struct Inbox {
+    ctx: Option<egui::Context>,
+    focus: bool,
+    closing: bool,
+    failed: bool,
+    requests: std::collections::VecDeque<Vec<PathBuf>>,
+}
+
+impl Instance {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inbox> {
+        self.inbox
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn begin_close(&self) -> bool {
+        let mut inbox = self.lock();
+        if inbox.focus || !inbox.requests.is_empty() {
+            return false;
+        }
+        inbox.closing = true;
+        true
+    }
+
+    pub(crate) fn take_failure(&self) -> bool {
+        std::mem::take(&mut self.lock().failed)
+    }
+
+    #[cfg(windows)]
+    fn listener_failed(&self) {
+        let mut inbox = self.lock();
+        inbox.failed = true;
+        let ctx = inbox.ctx.clone();
+        drop(inbox);
+        if let Some(ctx) = ctx {
+            ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn attach(&self, ctx: egui::Context) {
+        self.lock().ctx = Some(ctx);
+    }
+
+    pub(crate) fn take_focus(&self) -> bool {
+        let mut inbox = self.lock();
+        std::mem::take(&mut inbox.focus)
+    }
+
+    pub(crate) fn next_paths(&self) -> Option<Vec<PathBuf>> {
+        let mut inbox = self.lock();
+        if inbox.focus {
+            return None;
+        }
+        inbox.requests.pop_front()
+    }
+
+    #[cfg(any(windows, test))]
+    pub(crate) fn enqueue(&self, paths: Vec<PathBuf>) -> io::Result<()> {
+        let mut inbox = self.lock();
+        if inbox.closing {
+            return Err(io::ErrorKind::ConnectionAborted.into());
+        }
+        if !paths.is_empty() {
+            if inbox.requests.len() >= 32 {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            inbox.requests.push_back(paths);
+        }
+        inbox.focus = true;
+        let ctx = inbox.ctx.clone();
+        drop(inbox);
+        if let Some(ctx) = ctx {
+            ctx.request_repaint();
+        }
+        Ok(())
+    }
 }
 
 const FONT_NAME: &str = "viewrs-cjk";
@@ -99,6 +202,25 @@ pub fn annotation_fonts(ctx: &egui::Context) -> Arc<AnnotationFonts> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_urls_reject_authority_changes_traversal_and_shell_input() {
+        let base = "https://github.com/xiaosa305/viewrs/";
+        assert!(valid_project_url(base));
+        assert!(valid_project_url(&format!("{base}releases/tag/v0.3.0")));
+        for suffix in [
+            "../other", "%2e%2e", "/evil", "a\\b", "a?b", "a\n", "a\0", "a b", "a&b", "a\"",
+        ] {
+            assert!(!valid_project_url(&format!("{base}{suffix}")));
+        }
+        for bad in [
+            "http://github.com/xiaosa305/viewrs/",
+            "https://github.com@evil.com/xiaosa305/viewrs/",
+            "https://github.com/xiaosa305/viewrs-fork/",
+        ] {
+            assert!(!valid_project_url(bad));
+        }
+    }
 
     #[test]
     fn annotation_chain_reuses_the_ui_bytes_and_preserves_collection_index() {

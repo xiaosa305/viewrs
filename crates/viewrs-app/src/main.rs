@@ -11,7 +11,7 @@ use std::{io, path::PathBuf};
 use viewrs_core::{Language, config_path};
 
 fn main() -> eframe::Result {
-    let mut persistence = Persistence::start(|| {
+    let resolved = (|| {
         let exe = std::env::current_exe()?;
         let parent = exe
             .parent()
@@ -21,13 +21,24 @@ fn main() -> eframe::Result {
             .map(PathBuf::from);
         config_path(parent, app_data.as_deref())?
             .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
-    });
-    let font = System::chinese_font(&i18n::chinese_labels());
+    })();
+    let config_file = resolved.as_ref().ok().cloned();
+    let mut persistence = Persistence::start(move || resolved);
     let paths = std::env::args_os()
         .skip(1)
         .map(std::path::PathBuf::from)
-        .collect();
-    let config = persistence.initial();
+        .collect::<Vec<_>>();
+    let config = persistence.wait_initial();
+    let instance = if config.instance_mode == viewrs_core::InstanceMode::Single {
+        match System::start_instance(config_file.as_deref(), &paths) {
+            Ok(None) => return Ok(()),
+            Ok(Some(instance)) => Some(instance),
+            Err(_) => None,
+        }
+    } else {
+        Some(platform::Instance::default())
+    };
+    let font = System::chinese_font(&i18n::chinese_labels());
     let language = if font.is_some() {
         config.language
     } else {
@@ -63,6 +74,7 @@ fn main() -> eframe::Result {
                 cc.egui_ctx.clone(),
                 max_dimension,
             )?;
+            app.attach_instance(&cc.egui_ctx, instance);
             app.attach_persistence(persistence);
             Ok(Box::new(app))
         }),

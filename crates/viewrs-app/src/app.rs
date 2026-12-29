@@ -38,6 +38,8 @@ pub struct Viewrs {
     persistence: Option<persistence::Persistence>,
     filmstrip: filmstrip::Filmstrip,
     settings: settings::Settings,
+    instance: crate::platform::Instance,
+    launcher: settings::Launcher,
     first_frame: Option<u64>,
     paths: Vec<PathBuf>,
     viewer: Viewer,
@@ -81,6 +83,8 @@ impl Viewrs {
             persistence: None,
             filmstrip: filmstrip::Filmstrip::new(ctx.clone())?,
             settings: settings::Settings::default(),
+            instance: Default::default(),
+            launcher: Default::default(),
             config,
             has_chinese,
             paths,
@@ -103,6 +107,42 @@ impl Viewrs {
             fullscreen: false,
             on_top: false,
         })
+    }
+
+    pub(crate) fn attach_instance(
+        &mut self,
+        ctx: &egui::Context,
+        instance: Option<crate::platform::Instance>,
+    ) {
+        if let Some(instance) = instance {
+            instance.attach(ctx.clone());
+            self.instance = instance;
+        } else {
+            self.success(ctx, Key::InstanceFailed);
+        }
+    }
+
+    fn poll_instance(&mut self, ctx: &egui::Context) {
+        if self.pending.is_some()
+            || self.busy()
+            || self.settings.open
+            || self.export.is_some()
+            || self.viewer.loading()
+            || self.snapshot_action.is_some()
+            || self.pixel.modal()
+            || self.color.modal()
+            || self.close_after_text
+            || !self.paths.is_empty()
+        {
+            return;
+        }
+        if let Some(paths) = self.instance.next_paths() {
+            if self.annotation.editing() {
+                self.finish_inline_input(ctx);
+            }
+            self.request(ctx, PendingAction::Open(paths));
+            ctx.request_repaint();
+        }
     }
 
     fn switch_language(&mut self) {
@@ -575,6 +615,7 @@ impl Viewrs {
             {
                 self.notice = None;
             }
+            self.launcher.poll(&ctx);
             self.poll_job(&ctx);
             self.poll_color(&ctx);
             if let Some(result) = self.inspector.poll_copy() {
@@ -667,6 +708,13 @@ impl Viewrs {
             self.reset_annotation();
             self.pixel = PixelTools::default();
             self.canvas.view = None;
+        }
+        if !first
+            && ctx.current_pass_index() == 0
+            && !was_exporting
+            && !ctx.input(|i| i.viewport().close_requested())
+        {
+            self.poll_instance(&ctx);
         }
         if self.settings.open
             || self.color.modal()
@@ -833,6 +881,15 @@ impl Viewrs {
 impl eframe::App for Viewrs {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // 最小化或被遮挡时 eframe 只运行 logic，关闭事件也必须在这里拦截。
+        if self.instance.take_failure() {
+            self.success(ctx, Key::InstanceFailed);
+        }
+        let focused = self.instance.take_focus();
+        if focused {
+            ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+            ctx.request_repaint();
+        }
         if !ctx.input(|input| input.viewport().close_requested()) {
             return;
         }
@@ -860,6 +917,9 @@ impl eframe::App for Viewrs {
                 self.request(ctx, PendingAction::Close);
             }
             ctx.request_repaint();
+        } else if focused || !self.instance.begin_close() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.request_repaint();
         }
     }
 
@@ -868,6 +928,7 @@ impl eframe::App for Viewrs {
     }
 
     fn on_exit(&mut self) {
+        self.instance = Default::default();
         self.canvas = Canvas::default();
         self.viewer.shutdown();
         self.persistence.take();
