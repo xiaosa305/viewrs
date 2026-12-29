@@ -1,6 +1,5 @@
 use std::{
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -9,7 +8,11 @@ use eframe::egui::{self, Color32};
 use viewrs_core::{CancelToken, ImageSize, Language, RgbaBuffer, ScreenPoint, ViewportTransform};
 use viewrs_edit::{PixelSample, RgbHistogram, compute_histogram_with_cancel, sample_pixel};
 
-use super::document::{CommittedPixels, Snapshot};
+use super::{
+    document::{CommittedPixels, Snapshot},
+    viewer::LoadedImage,
+};
+use viewrs_codec::{ColorProfileStatus, DecodedMedia};
 
 mod exif;
 use crate::{
@@ -164,6 +167,29 @@ impl Histogram {
     }
 }
 
+fn profile_key(status: ColorProfileStatus) -> Key {
+    match status {
+        ColorProfileStatus::None => Key::IccNone,
+        ColorProfileStatus::SrgbNoop => Key::IccSrgb,
+        ColorProfileStatus::ConvertedToSrgb => Key::IccConverted,
+        ColorProfileStatus::FallbackUnsupportedSpace => Key::IccUnsupported,
+        ColorProfileStatus::FallbackInvalidProfile => Key::IccInvalid,
+    }
+}
+
+impl LoadedImage {
+    pub(super) fn profile_label(&self) -> Key {
+        if !self.icc_enabled {
+            return Key::IccOff;
+        }
+        profile_key(match self.session.source.media.as_ref() {
+            DecodedMedia::Static(image) => image.icc_status(),
+            DecodedMedia::Animated(animation) => animation.icc_status,
+            DecodedMedia::Vector(_) => ColorProfileStatus::None,
+        })
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Inspector {
     pub(super) open: bool,
@@ -187,9 +213,12 @@ impl Inspector {
         language: Language,
         source: Option<CommittedPixels>,
         playing: bool,
-        exif_source: Option<&Arc<Snapshot>>,
+        image: Option<&LoadedImage>,
         can_strip: bool,
     ) -> bool {
+        let exif_source = image
+            .filter(|image| !image.session.exif_removed)
+            .map(|image| &image.session.source);
         self.exif.update(ui.ctx(), exif_source);
         self.histogram
             .update(ui.ctx(), source.filter(|_| self.open));
@@ -204,6 +233,9 @@ impl Inspector {
                 egui::ScrollArea::vertical()
                     .show(ui, |ui| {
                         ui.heading(text(language, Key::Inspector));
+                        if let Some(image) = image {
+                            ui.label(text(language, image.profile_label()));
+                        }
                         ui.separator();
                         self.histogram.draw(ui, language, playing);
                         ui.separator();
@@ -326,6 +358,20 @@ mod tests {
         time::Instant,
     };
     use viewrs_core::{FitMode, ViewportSize};
+
+    #[test]
+    fn profile_messages_distinguish_all_five_results() {
+        use ColorProfileStatus::*;
+        for (status, key) in [
+            (None, Key::IccNone),
+            (SrgbNoop, Key::IccSrgb),
+            (ConvertedToSrgb, Key::IccConverted),
+            (FallbackUnsupportedSpace, Key::IccUnsupported),
+            (FallbackInvalidProfile, Key::IccInvalid),
+        ] {
+            assert_eq!(profile_key(status), key);
+        }
+    }
 
     fn edited(rgb: u8) -> CommittedPixels {
         CommittedPixels::Edited(Arc::new(

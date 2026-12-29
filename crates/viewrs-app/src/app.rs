@@ -15,6 +15,8 @@ mod gallery_host;
 mod guard;
 mod inspector;
 mod media;
+#[cfg(test)]
+mod optional_tests;
 mod output;
 pub(crate) mod persistence;
 mod pixel;
@@ -92,7 +94,7 @@ impl Viewrs {
         ctx: egui::Context,
         max_dimension: u32,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        Ok(Self {
+        let mut app = Self {
             last_title: text(
                 if has_chinese {
                     config.language
@@ -128,7 +130,7 @@ impl Viewrs {
             compare: None,
             compare_worker: None,
             slideshow: Default::default(),
-            viewer: Viewer::new(ctx, max_dimension)?,
+            viewer: Viewer::new(ctx.clone(), max_dimension)?,
             canvas: Canvas::default(),
             pixel: PixelTools::default(),
             color: Default::default(),
@@ -139,7 +141,9 @@ impl Viewrs {
             max_dimension,
             fullscreen: false,
             on_top: false,
-        })
+        };
+        app.sync_icc(&ctx);
+        Ok(app)
     }
 
     pub(crate) fn attach_instance(
@@ -729,9 +733,11 @@ impl Viewrs {
         let ctx = ui.ctx().clone();
         if ctx.current_pass_index() == 0
             && let Some(p) = &mut self.persistence
-            && p.poll(&mut self.config)
         {
-            self.viewer.error = Some(Key::ConfigFailed);
+            if p.poll(&mut self.config) {
+                self.viewer.error = Some(Key::ConfigFailed);
+            }
+            self.sync_icc(&ctx);
         }
         self.apply_theme(&ctx);
         ui.set_style(ctx.global_style());
@@ -803,7 +809,7 @@ impl Viewrs {
                 }
             });
         }
-        if !first && !self.paths.is_empty() {
+        if !first && self.config_ready() && !self.paths.is_empty() {
             let paths = std::mem::take(&mut self.paths);
             self.request(&ctx, PendingAction::Open(paths));
         }
@@ -931,8 +937,7 @@ impl Viewrs {
             .viewer
             .current_image
             .as_ref()
-            .filter(|image| !image.session.exif_removed && !self.viewer.loading())
-            .map(|image| &image.session.source);
+            .filter(|_| !self.viewer.loading());
         let can_strip = self.editable() && !self.comparing;
         if self
             .inspector

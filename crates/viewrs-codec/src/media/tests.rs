@@ -355,6 +355,14 @@ fn apng_profile_applies_to_each_frame_and_thumbnail_source() {
         let DecodedMedia::Animated(animation) = decoded else {
             panic!()
         };
+        assert_eq!(
+            animation.icc_status,
+            if enabled {
+                crate::ColorProfileStatus::ConvertedToSrgb
+            } else {
+                crate::ColorProfileStatus::None
+            }
+        );
         let first = first_frame(&bytes, ImageFormat::Png, &limits, options, &cancel).unwrap();
         assert_eq!(first, animation.frames[0].buffer);
         for (frame, expected) in

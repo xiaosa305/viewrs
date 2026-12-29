@@ -180,6 +180,7 @@ mod tests {
     #[test]
     fn whole_animation_and_shared_work_pixels_are_charged_once() {
         let media = Arc::new(DecodedMedia::Animated(DecodedAnimation {
+            icc_status: viewrs_codec::ColorProfileStatus::None,
             frames: (0..2)
                 .map(|_| AnimationFrame {
                     buffer: pixels(2),

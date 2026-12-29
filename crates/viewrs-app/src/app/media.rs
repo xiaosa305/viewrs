@@ -377,6 +377,7 @@ mod tests {
             })
             .collect();
         DecodedAnimation {
+            icc_status: viewrs_codec::ColorProfileStatus::None,
             format,
             frames,
             loop_count,

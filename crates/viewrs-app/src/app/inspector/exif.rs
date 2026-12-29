@@ -192,6 +192,7 @@ mod tests {
             })
             .collect();
         let media = DecodedMedia::Animated(DecodedAnimation {
+            icc_status: viewrs_codec::ColorProfileStatus::None,
             frames,
             loop_count: LoopCount::Infinite,
             format: ImageFormat::WebP,

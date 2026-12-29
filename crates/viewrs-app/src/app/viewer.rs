@@ -3,8 +3,8 @@ use std::{path::PathBuf, sync::Arc};
 use super::guard::PendingAction;
 use eframe::egui::{self, Key as InputKey};
 use viewrs_codec::{
-    CancelToken, DecodeError, DecodePool, DecodePoolConfig, DecodeRequestId, DecodedMedia,
-    MediaDecodeEvent,
+    CancelToken, DecodeError, DecodeOptions, DecodePool, DecodePoolConfig, DecodeRequestId,
+    DecodedMedia, ImageFormat, MediaDecodeEvent,
 };
 use viewrs_core::{DirectoryIndex, MAX_TABS, TabId, TabManager, WrapMode};
 
@@ -25,6 +25,7 @@ use crate::i18n::Key;
 pub(super) struct LoadedImage {
     pub path: PathBuf,
     pub session: EditSession,
+    pub icc_enabled: bool,
     pub directory: Option<DirectoryIndex>,
     pub unfiltered: Option<DirectoryIndex>,
     pub playback: Playback,
@@ -46,6 +47,7 @@ pub(super) struct Viewer {
     pub directory_gen: u64,
     scan_cancel: Option<CancelToken>,
     pub(super) decode_pool: DecodePool,
+    pub(super) options: DecodeOptions,
     pub(super) active_decode: Option<DecodeRequestId>,
     pending_directory: Option<Result<DirectoryIndex, Key>>,
     pending_position: Option<usize>,
@@ -55,6 +57,8 @@ pub(super) struct Viewer {
 pub(super) fn decode_error(error: DecodeError) -> Key {
     match error {
         DecodeError::Io { source, .. } => scan::io_message(source),
+        DecodeError::FeatureDisabled(ImageFormat::Heic) => Key::HeicDisabled,
+        DecodeError::FeatureDisabled(ImageFormat::Raw) => Key::RawDisabled,
         DecodeError::UnsupportedFormat => Key::Unsupported,
         DecodeError::LimitExceeded => Key::TooLarge,
         _ => Key::DecodeError,
@@ -83,6 +87,7 @@ impl Viewer {
             raster: Raster::new(config.limits, wake.clone())?,
             opening: None,
             decode_pool: DecodePool::new(config)?,
+            options: DecodeOptions::default(),
             scanner: Scanner::new(wake)?,
             open_gen: 0,
             directory_gen: 0,
@@ -424,6 +429,7 @@ impl Viewer {
             self.pending_directory = Some(Ok(directory));
         }
         self.current_image = Some(LoadedImage {
+            icc_enabled: self.options.icc_enabled,
             path,
             session,
             playback: Playback::default(),

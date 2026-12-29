@@ -6,7 +6,9 @@ use std::{
 };
 
 use viewrs_codec::CancelToken;
-use viewrs_core::{DirectoryIndex, is_supported_image_path};
+use viewrs_core::{
+    DirectoryIndex, is_heic_extension, is_raw_extension, is_supported_image_extension,
+};
 
 use crate::i18n::Key;
 
@@ -107,6 +109,16 @@ fn scan(job: &Request, mut send: impl FnMut(OpenEvent)) {
     ));
 }
 
+pub(super) fn supported(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            is_supported_image_extension(ext)
+                || cfg!(feature = "raw") && is_raw_extension(ext)
+                || cfg!(feature = "heic") && is_heic_extension(ext)
+        })
+}
+
 pub(super) fn index(
     parent: &Path,
     current: Option<&Path>,
@@ -128,7 +140,7 @@ pub(super) fn index(
         let entry = entry.map_err(io_message)?;
         // 用原始父路径拼接，保证裸文件名不会因枚举时的 "./" 前缀丢失游标。
         let path = parent.join(entry.file_name());
-        if !is_supported_image_path(&path) {
+        if !supported(&path) {
             continue;
         }
         let kind = entry.file_type().map_err(io_message)?;
@@ -136,7 +148,7 @@ pub(super) fn index(
             paths.push(path);
         }
     }
-    let directory = DirectoryIndex::from_paths(paths, current);
+    let directory = DirectoryIndex::from_unfiltered_paths(paths, current);
     if current.is_none() && directory.is_empty() {
         Err(Key::NoImages)
     } else {

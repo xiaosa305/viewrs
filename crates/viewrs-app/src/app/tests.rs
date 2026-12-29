@@ -2424,3 +2424,143 @@ fn dirty_drop_resolves_directory_and_invalid_prefix_before_replacement_guard() {
     assert!(matches!(app.pending, Some(PendingAction::Replace(_))));
     assert!(app.dirty());
 }
+
+#[test]
+fn icc_settings_persist_and_reload_the_filtered_view_without_reusing_old_media() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let path = album.0.join("1.jpg");
+    let pixels = RgbaBuffer::new_filled(
+        ImageSize {
+            width: 2,
+            height: 2,
+        },
+        [30, 40, 60, 255],
+    )
+    .unwrap();
+    let options = viewrs_codec::ExportOptions {
+        format: viewrs_codec::ExportFormat::Jpeg { quality: 90 },
+        ..Default::default()
+    };
+    viewrs_codec::export_to_path(&pixels, &path, &options, &CancelToken::new()).unwrap();
+    let mut jpeg = fs::read(&path).unwrap();
+    // Single APP2 segment containing an invalid ICC payload.
+    jpeg.splice(2..2, *b"\xff\xe2\0\x16ICC_PROFILE\0\x01\x01broken");
+    fs::write(&path, jpeg).unwrap();
+    album.image("2.pbm");
+    let config_file = album.0.join("config.json");
+    let config = AppConfig {
+        icc_enabled: false,
+        language: Language::EnUs,
+        ..Default::default()
+    };
+    fs::write(&config_file, config.to_json_pretty().unwrap()).unwrap();
+    let target = config_file.clone();
+    let p = persistence::Persistence::start(move || Ok(target));
+    let mut app = Viewrs::new(
+        Default::default(),
+        true,
+        vec![path.clone()],
+        ctx.clone(),
+        8192,
+    )
+    .unwrap();
+    app.attach_persistence(p);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.session().is_none() || app.viewer.loading() {
+        frame(&ctx, &mut app, None, false);
+        assert!(Instant::now() < deadline);
+    }
+    assert!(!app.config.icc_enabled);
+    assert_eq!(
+        app.viewer.current_image.as_ref().unwrap().profile_label(),
+        Key::IccOff
+    );
+    app.stars.data.toggle(&path).unwrap();
+    app.refresh_filter(&ctx, false);
+    let original = app.session().unwrap().source.media.clone();
+    let id = app.viewer.tabs.active();
+    frame(&ctx, &mut app, Some(InputKey::Plus), false);
+    let zoom = app.canvas.percent();
+    click_tool(&ctx, &mut app, Key::Settings);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::IccEnabled);
+    assert!(app.config.icc_enabled && app.viewer.loading());
+    settle_workspace(&ctx, &mut app);
+    frame(&ctx, &mut app, None, false);
+    assert_eq!(app.viewer.tabs.active(), id);
+    assert_eq!(app.canvas.percent(), zoom);
+    assert!(app.star_filter());
+    let dir = app.viewer.directory().unwrap();
+    assert_eq!(dir.current(), Some(path.as_path()));
+    assert_eq!(dir.len(), 1);
+    assert!(!std::sync::Arc::ptr_eq(
+        &original,
+        &app.session().unwrap().source.media
+    ));
+    assert_eq!(
+        app.viewer.current_image.as_ref().unwrap().profile_label(),
+        Key::IccInvalid
+    );
+    drop(app);
+    let persisted = AppConfig::from_json_str(&fs::read_to_string(config_file).unwrap()).unwrap();
+    assert!(persisted.icc_enabled);
+}
+
+#[test]
+fn saved_and_undone_edits_retain_their_original_icc_mode_across_tab_changes() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    let edited = app.viewer.tabs.active().unwrap();
+    let source = app.session().unwrap().source.clone();
+    app.viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .working
+        .as_mut()
+        .unwrap()
+        .history
+        .mark_saved();
+    assert!(!app.dirty() && app.session().unwrap().can_undo());
+    app.config.icc_enabled = false;
+    app.sync_icc(&ctx);
+    assert_eq!(
+        app.viewer.current_image.as_ref().unwrap().profile_label(),
+        Key::IccNone
+    );
+    assert!(std::sync::Arc::ptr_eq(
+        &source,
+        &app.session().unwrap().source
+    ));
+    app.history(&ctx, false);
+    settle_workspace(&ctx, &mut app);
+    assert!(app.session().unwrap().can_redo());
+    app.request(&ctx, PendingAction::NewTab(album.0.join("2.pbm")));
+    settle_workspace(&ctx, &mut app);
+    assert_eq!(
+        app.viewer.current_image.as_ref().unwrap().profile_label(),
+        Key::IccOff
+    );
+    for enabled in [true, false] {
+        app.config.icc_enabled = enabled;
+        app.sync_icc(&ctx);
+        settle_workspace(&ctx, &mut app);
+    }
+    app.request(&ctx, PendingAction::Activate(edited));
+    settle_workspace(&ctx, &mut app);
+    assert!(std::sync::Arc::ptr_eq(
+        &source,
+        &app.session().unwrap().source
+    ));
+    assert_eq!(
+        app.viewer.current_image.as_ref().unwrap().profile_label(),
+        Key::IccNone
+    );
+    assert!(app.session().unwrap().can_redo());
+    app.history(&ctx, true);
+    settle_workspace(&ctx, &mut app);
+    assert!(!app.dirty() && app.session().unwrap().can_undo());
+}
