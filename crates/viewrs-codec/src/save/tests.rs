@@ -100,7 +100,7 @@ fn cancellation_before_during_and_after_writes_keeps_original() -> TestResult {
     fixture.verify(ORIGINAL)?;
 
     let cancel = CancelToken::new();
-    let result = atomic_save(target, &cancel, |file| {
+    let result = atomic_save(target, &cancel, replace, |file| {
         let mut writer = CancelAfterWrite {
             file,
             cancel: &cancel,
@@ -114,7 +114,7 @@ fn cancellation_before_during_and_after_writes_keeps_original() -> TestResult {
     fixture.verify(ORIGINAL)?;
 
     let cancel = CancelToken::new();
-    let result = atomic_save(target, &cancel, |file| {
+    let result = atomic_save(target, &cancel, replace, |file| {
         write_chunks(file, b"complete", target, &cancel)?;
         cancel.cancel();
         Ok(())
@@ -128,7 +128,7 @@ fn cancellation_before_during_and_after_writes_keeps_original() -> TestResult {
 fn partial_write_failure_keeps_original() -> TestResult {
     let fixture = Fixture::new()?;
     let target = &fixture.0;
-    let result = atomic_save(target, &CancelToken::new(), |file| {
+    let result = atomic_save(target, &CancelToken::new(), replace, |file| {
         file.write_all(b"partial")
             .map_err(|err| io_error(target, err))?;
         Err(io_error(target, io::Error::from(ErrorKind::StorageFull)))
@@ -149,7 +149,7 @@ fn readonly_is_checked_before_writing_and_again_before_replacement() -> TestResu
     readonly.set_readonly(true);
     fs::set_permissions(target, readonly.clone())?;
     let mut called = false;
-    let result = atomic_save(target, &CancelToken::new(), |_| {
+    let result = atomic_save(target, &CancelToken::new(), replace, |_| {
         called = true;
         Ok(())
     });
@@ -160,7 +160,7 @@ fn readonly_is_checked_before_writing_and_again_before_replacement() -> TestResu
     );
     fixture.verify(ORIGINAL)?;
 
-    let result = atomic_save(target, &CancelToken::new(), |file| {
+    let result = atomic_save(target, &CancelToken::new(), replace, |file| {
         file.write_all(b"updated")
             .map_err(|err| io_error(target, err))?;
         fs::set_permissions(target, readonly).map_err(|err| io_error(target, err))
@@ -208,7 +208,7 @@ fn existing_temporary_names_are_never_overwritten_or_cleaned_up() -> TestResult 
         occupied.push(path);
     }
     let cancel = CancelToken::new();
-    let result = atomic_save(&fixture.0, &cancel, |_| {
+    let result = atomic_save(&fixture.0, &cancel, replace, |_| {
         cancel.cancel();
         Ok(())
     });
@@ -234,7 +234,7 @@ fn simultaneous_saves_publish_one_complete_file() -> TestResult {
                 scope.spawn(|| {
                     let cancel = CancelToken::new();
                     barrier.wait();
-                    atomic_save(target, &cancel, |file| {
+                    atomic_save(target, &cancel, replace, |file| {
                         write_chunks(file, payload, target, &cancel)
                     })
                 })
@@ -247,5 +247,34 @@ fn simultaneous_saves_publish_one_complete_file() -> TestResult {
     let result = fs::read(target)?;
     assert!(payloads.contains(&result));
     fixture.verify(&result)?;
+    Ok(())
+}
+
+#[test]
+fn cancelled_commit_cleans_staging_and_published_commit_stays_successful() -> TestResult {
+    let fixture = Fixture::new()?;
+    for publish in [false, true] {
+        let cancel = CancelToken::new();
+        let options = ExportOptions::default();
+        let result =
+            export_to_path_with_commit(&sample(), &fixture.0, &options, &cancel, |temp, target| {
+                assert!(temp.is_file());
+                if publish {
+                    replace(temp, target)?;
+                }
+                cancel.cancel();
+                if publish {
+                    Ok(())
+                } else {
+                    Err(ErrorKind::Interrupted.into())
+                }
+            });
+        assert_eq!(result.is_ok(), publish);
+        if publish {
+            fixture.verify(&encode_to_bytes(&sample(), &options, &CancelToken::new())?.bytes)?;
+        } else {
+            fixture.verify(ORIGINAL)?;
+        }
+    }
     Ok(())
 }

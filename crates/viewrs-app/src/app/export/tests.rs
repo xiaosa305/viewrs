@@ -19,9 +19,9 @@ fn format_defaults_and_suffixes_track_export_options() {
     assert_eq!(dialog.path, initial);
     dialog.picked(Some(PathBuf::from("another")));
     assert_eq!(dialog.path, Path::new("another.jpg"));
-    dialog.quality = 37;
-    dialog.black = true;
-    dialog.preserve = true;
+    dialog.encoding.quality = 37;
+    dialog.encoding.black = true;
+    dialog.encoding.preserve = true;
     for (i, expected) in [
         ExportFormat::Png,
         ExportFormat::Jpeg { quality: 37 },
@@ -34,7 +34,8 @@ fn format_defaults_and_suffixes_track_export_options() {
     .into_iter()
     .enumerate()
     {
-        dialog.select_format(i);
+        dialog.encoding.format = i;
+        dialog.sync_extension();
         let options = dialog.options();
         assert_eq!(options.format, expected);
         assert_eq!(options.exif_policy, ExifPolicy::PreserveNormalized);
@@ -286,10 +287,11 @@ fn default_english_layout_keeps_formats_together_and_omits_webp_quality() {
 #[test]
 fn strip_only_ignores_preserve_choice_after_format_changes() {
     let mut dialog = ExportDialog::new(Path::new("frame.webp"), ImageFormat::WebP);
-    dialog.preserve = true;
+    dialog.encoding.preserve = true;
     dialog.strip_only = true;
     for i in 0..FORMATS.len() {
-        dialog.select_format(i);
+        dialog.encoding.format = i;
+        dialog.sync_extension();
         assert_eq!(dialog.options().exif_policy, ExifPolicy::Strip);
     }
 }

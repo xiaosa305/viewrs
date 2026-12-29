@@ -1,5 +1,6 @@
 mod annotation;
 mod annotation_host;
+mod batch;
 mod budget;
 mod canvas;
 mod color;
@@ -48,6 +49,7 @@ pub struct Viewrs {
     persistence: Option<persistence::Persistence>,
     filmstrip: filmstrip::Filmstrip,
     stars: stars::Stars,
+    batch: Option<batch::Dialog>,
     files: file_ops::Worker,
     file_dialog: Option<file_host::Dialog>,
     after_trash: Option<file_host::AfterTrash>,
@@ -103,6 +105,7 @@ impl Viewrs {
             persistence: None,
             filmstrip: filmstrip::Filmstrip::new(ctx.clone())?,
             stars: Default::default(),
+            batch: None,
             files: Default::default(),
             file_dialog: None,
             after_trash: None,
@@ -218,7 +221,8 @@ impl Viewrs {
     }
 
     fn busy(&self) -> bool {
-        self.file_blocked()
+        self.batch.is_some()
+            || self.file_blocked()
             || self.workspace.restoring()
             || self.workspace.picking()
             || self.stars.writing()
@@ -468,6 +472,7 @@ impl Viewrs {
             if loaded {
                 Self::tool_row(ui, "document", |ui| {
                     self.output_buttons(ui);
+                    self.batch_button(ui);
                     ui.add_enabled_ui(self.editable(), |ui| {
                         for (mode, key) in [(false, Key::EditTools), (true, Key::AnnotationTools)] {
                             if ui
@@ -783,6 +788,7 @@ impl Viewrs {
                     && !was_exporting
                     && self.export.is_none()
                     && !self.pixel.modal()
+                    && self.batch.is_none()
                     && !self.file_blocked()
                     && !self.workspace.picking()
                     && !self.annotation.editing()
@@ -803,7 +809,8 @@ impl Viewrs {
         }
         let mut action = None;
         let popup = egui::Popup::is_any_open(&ctx);
-        let shortcuts = !self.file_blocked()
+        let shortcuts = self.batch.is_none()
+            && !self.file_blocked()
             && !self.workspace.picking()
             && !self.workspace.restoring()
             && !self.settings.open
@@ -856,7 +863,8 @@ impl Viewrs {
         {
             self.poll_instance(&ctx);
         }
-        if self.file_blocked()
+        if self.batch.is_some()
+            || self.file_blocked()
             || self.workspace.picking()
             || self.workspace.restoring()
             || self.settings.open
@@ -881,7 +889,9 @@ impl Viewrs {
         if self.showing_gallery() {
             self.show_gallery(ui);
             self.sync_title(&ctx);
-            if self.file_dialog.is_some() {
+            if self.batch.is_some() {
+                self.batch_dialog(&ctx);
+            } else if self.file_dialog.is_some() {
                 self.show_file_dialog(&ctx);
             } else if self.settings.open {
                 self.settings_dialog(&ctx);
@@ -935,7 +945,8 @@ impl Viewrs {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
-                if self.settings.open
+                if self.batch.is_some()
+                    || self.settings.open
                     || self.color.modal()
                     || popup
                     || egui::Popup::is_any_open(&ctx)
@@ -1003,7 +1014,7 @@ impl Viewrs {
                 self.status(ui, canvas);
             });
         self.refresh_svg(&ctx);
-        if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
+        if self.batch.is_none() && ctx.input(|input| !input.raw.hovered_files.is_empty()) {
             let painter = ctx.layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::unique("drop"),
@@ -1028,7 +1039,9 @@ impl Viewrs {
         {
             self.edit(&ctx, request);
         }
-        if self.file_dialog.is_some() {
+        if self.batch.is_some() {
+            self.batch_dialog(&ctx);
+        } else if self.file_dialog.is_some() {
             self.show_file_dialog(&ctx);
         } else if self.color.modal() {
             self.color_dialog(&ctx);
@@ -1057,7 +1070,20 @@ impl eframe::App for Viewrs {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
             ctx.request_repaint();
         }
-        if !ctx.input(|input| input.viewport().close_requested()) {
+        let close = ctx.input(|input| input.viewport().close_requested());
+        if self
+            .batch
+            .as_ref()
+            .is_some_and(|dialog| close || dialog.closing)
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            if ctx.input(|input| input.viewport().minimized == Some(true)) {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+            }
+            self.close_batch(ctx);
+            return;
+        }
+        if !close {
             return;
         }
         if self.annotation.editing()
@@ -1102,6 +1128,7 @@ impl eframe::App for Viewrs {
     }
 
     fn on_exit(&mut self) {
+        self.batch = None;
         self.updates = Default::default();
         self.instance = Default::default();
         self.canvas = Canvas::default();

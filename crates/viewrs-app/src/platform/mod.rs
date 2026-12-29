@@ -18,6 +18,16 @@ pub use stub::System;
 #[cfg(windows)]
 pub use windows::System;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct FileId(u64, [u8; 16]);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FileIdentity {
+    pub id: FileId,
+    pub links: u32,
+    pub changed: i64,
+}
+
 pub trait Platform {
     fn open_default_apps_settings() -> io::Result<()>;
     fn fetch_latest_release() -> io::Result<Vec<u8>>;

@@ -17,7 +17,11 @@ pub(super) enum PendingAction {
 
 impl Viewrs {
     pub(super) fn request(&mut self, ctx: &egui::Context, mut action: PendingAction) {
-        if self.pending.is_some() || self.workspace.picking() || self.file_blocked() {
+        if self.batch.is_some()
+            || self.pending.is_some()
+            || self.workspace.picking()
+            || self.file_blocked()
+        {
             return;
         }
         self.exit_compare(ctx);

@@ -224,6 +224,7 @@ impl Viewrs {
                 if ui.button(label(Key::Viewer)).clicked() {
                     self.leave_gallery(&ctx);
                 }
+                self.batch_button(ui);
                 self.filter_control(ui);
                 self.file_menu(ui, self.gallery.selected);
                 self.gallery.size_control(ui, lang);
