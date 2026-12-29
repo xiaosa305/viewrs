@@ -20,7 +20,7 @@ pub use windows::System;
 
 pub trait Platform {
     fn open_default_apps_settings() -> io::Result<()>;
-    #[allow(dead_code)]
+    fn fetch_latest_release() -> io::Result<Vec<u8>>;
     fn open_external_url(url: &str) -> io::Result<()>;
     fn chinese_font(labels: &[&str]) -> Option<FontData>;
     fn pick_save_path(suggested: &Path, extension: &str) -> Option<PathBuf>;
@@ -28,7 +28,6 @@ pub trait Platform {
     fn copy_rgba_to_clipboard(pixels: &RgbaBuffer) -> io::Result<()>;
 }
 
-#[cfg(any(windows, test))]
 pub(crate) fn valid_project_url(url: &str) -> bool {
     url.strip_prefix("https://github.com/xiaosa305/viewrs/")
         .is_some_and(|path| {

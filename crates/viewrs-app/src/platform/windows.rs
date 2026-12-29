@@ -22,7 +22,40 @@ use std::{
 
 pub struct System;
 
+fn release_body(mut response: ureq::http::Response<ureq::Body>) -> io::Result<Vec<u8>> {
+    if response.status() != ureq::http::StatusCode::OK {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(1024 * 1024)
+        .read_to_vec()
+        .map_err(io::Error::other)
+}
+
 impl Platform for System {
+    fn fetch_latest_release() -> io::Result<Vec<u8>> {
+        use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+        let tls = TlsConfig::builder()
+            .provider(TlsProvider::NativeTls)
+            .root_certs(RootCerts::PlatformVerifier)
+            .build();
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .tls_config(tls)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(10)))
+            .build()
+            .into();
+        let response = agent
+            .get("https://api.github.com/repos/xiaosa305/viewrs/releases/latest")
+            .header("User-Agent", concat!("viewrs/", env!("CARGO_PKG_VERSION")))
+            .header("Accept", "application/vnd.github+json")
+            .call()
+            .map_err(io::Error::other)?;
+        release_body(response)
+    }
+
     fn open_default_apps_settings() -> io::Result<()> {
         std::process::Command::new("explorer.exe")
             .arg("ms-settings:defaultapps")
@@ -284,6 +317,24 @@ impl<'a> Exchange<'a> {
         }
         sender.enqueue(request.paths)
     }
+}
+
+#[test]
+fn update_response_rejects_redirects_errors_and_oversized_content() {
+    let response = |status, size| {
+        ureq::http::Response::builder()
+            .status(status)
+            .body(ureq::Body::builder().reader(std::io::repeat(0).take(size)))
+            .unwrap()
+    };
+    let limit = 1024 * 1024;
+    assert_eq!(
+        release_body(response(200, limit)).unwrap().len(),
+        limit as usize
+    );
+    assert!(release_body(response(200, limit + 1)).is_err());
+    assert!(release_body(response(302, 1)).is_err());
+    assert!(release_body(response(404, 1)).is_err());
 }
 
 #[cfg(test)]

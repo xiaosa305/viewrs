@@ -15,6 +15,7 @@ rust-version = "1.100.1"
 license = "MIT"
 
 [workspace.dependencies]
+ureq = { version = "=3.6.0", default-features = false, features = ["native-tls-no-default", "json"] }
 interprocess = { version = "=2.4.2", default-features = false }
 arboard = { version = "=3.7.0", default-features = false, features = ["image-data"] }
 rfd = { version = "=0.18.0", default-features = false }

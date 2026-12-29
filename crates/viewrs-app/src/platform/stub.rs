@@ -20,6 +20,10 @@ impl System {
 }
 
 impl Platform for System {
+    fn fetch_latest_release() -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     fn open_default_apps_settings() -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }

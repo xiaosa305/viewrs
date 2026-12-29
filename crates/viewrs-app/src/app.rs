@@ -15,6 +15,7 @@ mod preview;
 mod raster;
 mod scan;
 mod settings;
+mod updates;
 mod viewer;
 mod worker;
 
@@ -40,6 +41,7 @@ pub struct Viewrs {
     settings: settings::Settings,
     instance: crate::platform::Instance,
     launcher: settings::Launcher,
+    updates: updates::Updates,
     first_frame: Option<u64>,
     paths: Vec<PathBuf>,
     viewer: Viewer,
@@ -85,6 +87,7 @@ impl Viewrs {
             settings: settings::Settings::default(),
             instance: Default::default(),
             launcher: Default::default(),
+            updates: Default::default(),
             config,
             has_chinese,
             paths,
@@ -616,6 +619,14 @@ impl Viewrs {
                 self.notice = None;
             }
             self.launcher.poll(&ctx);
+            self.updates.poll(&ctx);
+            if self.config_ready()
+                && self
+                    .updates
+                    .should_check_on_startup(first, self.config.check_updates_on_startup)
+            {
+                self.updates.check(&ctx);
+            }
             self.poll_job(&ctx);
             self.poll_color(&ctx);
             if let Some(result) = self.inspector.poll_copy() {
@@ -928,6 +939,7 @@ impl eframe::App for Viewrs {
     }
 
     fn on_exit(&mut self) {
+        self.updates = Default::default();
         self.instance = Default::default();
         self.canvas = Canvas::default();
         self.viewer.shutdown();

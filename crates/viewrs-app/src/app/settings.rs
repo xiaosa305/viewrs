@@ -4,39 +4,52 @@ use viewrs_core::{
     WheelBehavior,
 };
 
+use super::updates::Status;
 use crate::platform::{Platform, System};
 
 #[derive(Default)]
 pub(super) struct Launcher {
-    worker: Option<std::thread::JoinHandle<std::io::Result<()>>>,
-    failed: bool,
+    worker: Option<(Key, std::thread::JoinHandle<std::io::Result<()>>)>,
+    failure: Option<Key>,
 }
 
 impl Launcher {
-    fn start(&mut self, ctx: &egui::Context) {
+    fn start(
+        &mut self,
+        ctx: &egui::Context,
+        error: Key,
+        action: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    ) {
         if self.worker.is_some() {
             return;
         }
         self.worker = std::thread::Builder::new()
-            .name("viewrs-default-apps".into())
-            .spawn(System::open_default_apps_settings)
-            .ok();
-        self.failed = self.worker.is_none();
+            .name("viewrs-launch".into())
+            .spawn(action)
+            .ok()
+            .map(|worker| (error, worker));
+        self.failure = self.worker.is_none().then_some(error);
         ctx.request_repaint();
     }
 
     pub(super) fn poll(&mut self, ctx: &egui::Context) {
-        if self.worker.as_ref().is_some_and(|w| !w.is_finished()) {
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|(_, worker)| !worker.is_finished())
+        {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
-        } else if let Some(worker) = self.worker.take() {
-            self.failed = !matches!(worker.join(), Ok(Ok(())));
+        } else if let Some((error, worker)) = self.worker.take()
+            && !matches!(worker.join(), Ok(Ok(())))
+        {
+            self.failure = Some(error);
         }
     }
 }
 
 impl Drop for Launcher {
     fn drop(&mut self) {
-        if let Some(worker) = self.worker.take() {
+        if let Some((_, worker)) = self.worker.take() {
             let _ = worker.join();
         }
     }
@@ -370,10 +383,67 @@ impl Viewrs {
                         )
                         .clicked()
                     {
-                        self.launcher.start(ctx);
+                        self.launcher.start(
+                            ctx,
+                            Key::DefaultAppsFailed,
+                            System::open_default_apps_settings,
+                        );
                     }
-                    if self.launcher.failed {
-                        ui.label(label(Key::DefaultAppsFailed));
+                    changed |= ui
+                        .checkbox(
+                            &mut self.config.check_updates_on_startup,
+                            label(Key::AutoUpdateCheck),
+                        )
+                        .changed();
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                self.updates.status != Status::Checking,
+                                egui::Button::new(label(Key::CheckUpdates)),
+                            )
+                            .clicked()
+                        {
+                            self.updates.check(ctx);
+                        }
+                        match &self.updates.status {
+                            Status::Idle => {}
+                            Status::Checking => {
+                                ui.label(label(Key::CheckingUpdates));
+                            }
+                            Status::Current => {
+                                ui.label(label(Key::UpToDate));
+                            }
+                            Status::NoStableRelease => {
+                                ui.label(label(Key::NoStableRelease));
+                            }
+                            Status::Failed => {
+                                ui.label(label(Key::UpdateFailed));
+                            }
+                            Status::Available { version, url } => {
+                                ui.label(format!(
+                                    "{} v{}.{}.{}",
+                                    label(Key::UpdateAvailable),
+                                    version.major,
+                                    version.minor,
+                                    version.patch
+                                ));
+                                if ui
+                                    .add_enabled(
+                                        self.launcher.worker.is_none(),
+                                        egui::Button::new(label(Key::OpenRelease)),
+                                    )
+                                    .clicked()
+                                {
+                                    let url = url.clone();
+                                    self.launcher.start(ctx, Key::OpenReleaseFailed, move || {
+                                        System::open_external_url(&url)
+                                    });
+                                }
+                            }
+                        }
+                    });
+                    if let Some(error) = self.launcher.failure {
+                        ui.label(label(error));
                     }
                     ui.horizontal_wrapped(|ui| {
                         ui.label(label(Key::Wheel));
