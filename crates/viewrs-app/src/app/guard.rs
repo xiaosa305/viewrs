@@ -9,6 +9,8 @@ pub(super) enum PendingAction {
     CloseTab(TabId),
     Navigate(InputKey),
     Select(usize),
+    EnableFilter,
+    UnstarCurrent(PathBuf),
     Close,
 }
 
@@ -18,6 +20,14 @@ impl Viewrs {
             return;
         }
         self.exit_compare(ctx);
+        if self.stars.writing()
+            && matches!(
+                action,
+                PendingAction::Navigate(_) | PendingAction::Select(_)
+            )
+        {
+            return;
+        }
         let target = match &action {
             PendingAction::Navigate(key) => {
                 let Some(index) = self.viewer.navigation_target(*key) else {
@@ -119,6 +129,10 @@ impl Viewrs {
             }
             Some(PendingAction::Navigate(key)) => self.viewer.navigate(key),
             Some(PendingAction::Select(index)) => self.viewer.select(index),
+            Some(PendingAction::EnableFilter) => self.refresh_filter(ctx, true),
+            Some(PendingAction::UnstarCurrent(path)) => {
+                self.stars.change(ctx, super::stars::Change::Remove(path))
+            }
             Some(PendingAction::Close)
                 if self.workspace.queued.is_empty() && self.instance.begin_close() =>
             {

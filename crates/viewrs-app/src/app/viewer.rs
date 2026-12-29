@@ -26,6 +26,7 @@ pub(super) struct LoadedImage {
     pub path: PathBuf,
     pub session: EditSession,
     pub directory: Option<DirectoryIndex>,
+    pub unfiltered: Option<DirectoryIndex>,
     pub playback: Playback,
     pub frozen: bool,
     pub committed: bool,
@@ -402,12 +403,17 @@ impl Viewer {
         if self.pending_position.is_none() {
             self.directory_gen = self.directory_gen.wrapping_add(1);
         }
+        let mut unfiltered = None;
         if let Some(position) = self.pending_position.take()
             && let Some(mut directory) = self
                 .current_image
                 .as_mut()
                 .and_then(|image| image.directory.take())
         {
+            unfiltered = self
+                .current_image
+                .as_mut()
+                .and_then(|image| image.unfiltered.take());
             directory.select_index(position);
             self.pending_directory = Some(Ok(directory));
         }
@@ -418,6 +424,7 @@ impl Viewer {
             frozen: false,
             committed: false,
             directory: None,
+            unfiltered,
         });
         self.error = None;
         if let Some(result) = self.pending_directory.take() {

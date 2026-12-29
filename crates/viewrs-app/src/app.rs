@@ -7,6 +7,8 @@ mod compare;
 mod document;
 mod export;
 mod filmstrip;
+mod gallery;
+mod gallery_host;
 mod guard;
 mod inspector;
 mod media;
@@ -18,6 +20,7 @@ mod raster;
 mod scan;
 mod settings;
 mod slideshow;
+mod stars;
 mod updates;
 mod viewer;
 mod worker;
@@ -42,6 +45,8 @@ pub struct Viewrs {
     has_chinese: bool,
     persistence: Option<persistence::Persistence>,
     filmstrip: filmstrip::Filmstrip,
+    stars: stars::Stars,
+    gallery: gallery::Gallery,
     settings: settings::Settings,
     instance: crate::platform::Instance,
     launcher: settings::Launcher,
@@ -92,6 +97,8 @@ impl Viewrs {
             .into(),
             persistence: None,
             filmstrip: filmstrip::Filmstrip::new(ctx.clone())?,
+            stars: Default::default(),
+            gallery: Default::default(),
             settings: settings::Settings::default(),
             instance: Default::default(),
             launcher: Default::default(),
@@ -205,6 +212,7 @@ impl Viewrs {
     fn busy(&self) -> bool {
         self.workspace.restoring()
             || self.workspace.picking()
+            || self.stars.writing()
             || self.session().is_some_and(|session| session.worker.busy())
     }
 
@@ -318,6 +326,20 @@ impl Viewrs {
             }
             return;
         }
+        if self.showing_gallery() {
+            if !repeat && modifiers.is_none() {
+                match key {
+                    Enter => {
+                        if let Some(index) = self.gallery.selected {
+                            self.open_card(ctx, index);
+                        }
+                    }
+                    Escape => self.leave_gallery(ctx),
+                    _ => {}
+                }
+            }
+            return;
+        }
         if self.compare.is_some() {
             if !repeat && key == Escape && modifiers.is_none() {
                 self.exit_compare(ctx);
@@ -423,6 +445,7 @@ impl Viewrs {
             self.enter_compare(ui.ctx());
         }
         self.slideshow_controls(ui);
+        self.gallery_controls(ui);
     }
 
     fn toolbar(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
@@ -500,7 +523,7 @@ impl Viewrs {
             let compact = ui.ctx().content_rect().height() < 320.;
             if loaded && !compact {
                 Self::tool_row(ui, "workspace-tools", |ui| self.workspace_tools(ui));
-                if self.compare.is_some() {
+                if self.compare.is_some() || self.showing_gallery() {
                     return;
                 }
             }
@@ -718,6 +741,7 @@ impl Viewrs {
             {
                 self.updates.check(&ctx);
             }
+            self.poll_stars(&ctx);
             self.poll_job(&ctx);
             self.poll_color(&ctx);
             if let Some(result) = self.inspector.poll_copy() {
@@ -780,6 +804,7 @@ impl Viewrs {
             && self.export.is_none()
             && self.pending.is_none();
         self.comparing = shortcuts
+            && !self.showing_gallery()
             && !self.slideshow_shortcut_down(&ctx)
             && self.editable()
             && ctx
@@ -832,12 +857,24 @@ impl Viewrs {
         }
         if !self.fullscreen {
             self.tab_bar(ui);
-            if self.compare.is_none() {
+            if self.compare.is_none() && !self.showing_gallery() {
                 self.toolbar(ui, &mut action);
             }
         }
         if self.compare.is_some() {
             self.show_compare(ui);
+            return;
+        }
+        if self.showing_gallery() {
+            self.show_gallery(ui);
+            self.sync_title(&ctx);
+            if self.settings.open {
+                self.settings_dialog(&ctx);
+            } else if self.export.is_some() {
+                self.export_dialog(&ctx);
+            } else {
+                self.unsaved_dialog(&ctx);
+            }
             return;
         }
         let language = self.language();
@@ -1051,6 +1088,8 @@ impl eframe::App for Viewrs {
         self.updates = Default::default();
         self.instance = Default::default();
         self.canvas = Canvas::default();
+        self.close_gallery();
+        self.stars = Default::default();
         self.compare = None;
         self.compare_worker = None;
         self.workspace = Default::default();

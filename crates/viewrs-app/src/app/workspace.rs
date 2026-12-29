@@ -25,6 +25,7 @@ pub(super) struct Edited {
 
 pub(super) struct Parked {
     pub directory: Option<DirectoryIndex>,
+    pub unfiltered: Option<DirectoryIndex>,
     view: Option<View>,
     pub playback: Playback,
     pub edited: Option<Edited>,
@@ -102,6 +103,7 @@ impl Viewrs {
             id,
             Parked {
                 directory: image.directory,
+                unfiltered: image.unfiltered,
                 view: self.canvas.view.take(),
                 playback: image.playback,
                 edited,
@@ -151,6 +153,7 @@ impl Viewrs {
     }
 
     pub(super) fn close_tab(&mut self, ctx: &egui::Context, id: TabId) {
+        self.close_gallery();
         let active = self.viewer.tabs.active() == Some(id);
         self.workspace.parked.remove(&id);
         self.viewer.tabs.close(id);
@@ -163,6 +166,7 @@ impl Viewrs {
 
     pub(super) fn load_active(&mut self, ctx: &egui::Context) {
         self.stop_slideshow();
+        self.close_gallery();
         self.viewer.cancel_pending();
         self.filmstrip.clear();
         self.viewer.directory_gen = self.viewer.directory_gen.wrapping_add(1);
@@ -251,16 +255,17 @@ impl Viewrs {
             path: entry.path.clone(),
             session,
             directory: None,
+            unfiltered: None,
             playback: Playback::default(),
             frozen: true,
             committed: true,
         });
-        self.restore_view();
+        self.restore_view(ctx);
         self.resume_pending(ctx);
         ctx.request_repaint();
     }
 
-    fn restore_view(&mut self) {
+    fn restore_view(&mut self, ctx: &egui::Context) {
         if let Some(id) = self.viewer.tabs.active()
             && let Some(parked) = self.workspace.parked.remove(&id)
             && let Some(image) = &mut self.viewer.current_image
@@ -270,7 +275,12 @@ impl Viewrs {
             image.playback.align_to_display(image.session.source.frame);
             if let Some(directory) = parked.directory {
                 image.directory = Some(directory);
-                self.viewer.preload();
+                image.unfiltered = parked.unfiltered;
+                if image.unfiltered.is_some() {
+                    self.refresh_filter(ctx, false);
+                } else {
+                    self.viewer.preload();
+                }
             }
         }
     }
@@ -305,6 +315,7 @@ impl Viewrs {
         let restoring = self.viewer.reopening();
         let generation = self.viewer.directory_gen;
         if self.viewer.poll(ctx) {
+            self.close_gallery();
             if generation != self.viewer.directory_gen {
                 self.stop_slideshow();
             }
@@ -314,7 +325,7 @@ impl Viewrs {
             }
             self.reset_document_ui(ctx);
             if restoring {
-                self.restore_view();
+                self.restore_view(ctx);
             } else if let Some(id) = self.viewer.tabs.active() {
                 self.workspace.parked.remove(&id);
             }

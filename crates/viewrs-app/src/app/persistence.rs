@@ -149,7 +149,7 @@ struct Store {
     corrupt: bool,
 }
 
-fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(super) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
@@ -193,33 +193,35 @@ impl Store {
             file.sync_all()?;
             self.corrupt = false;
         }
-        let temp = self
-            .path
-            .with_extension(format!("json.{}.tmp", std::process::id()));
-        let mut file = File::create_new(&temp)?;
-        let result = (|| {
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            match fs::symlink_metadata(&self.path) {
-                Ok(meta) if !meta.is_file() || meta.permissions().readonly() => {
-                    return Err(io::ErrorKind::PermissionDenied.into());
-                }
-                Err(err) if err.kind() != ErrorKind::NotFound => return Err(err),
-                _ => {}
-            }
-            if read(&self.path)? != self.previous {
-                return Err(io::Error::other("configuration changed on disk"));
-            }
-            fs::rename(&temp, &self.path)
-        })();
-        if result.is_err() {
-            fs::remove_file(temp)?;
-        }
-        result?;
+        replace_file(&self.path, &bytes, self.previous.as_deref())?;
         self.previous = Some(bytes);
         Ok(())
     }
+}
+
+pub(super) fn replace_file(path: &Path, bytes: &[u8], previous: Option<&[u8]>) -> io::Result<()> {
+    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let mut file = File::create_new(&temp)?;
+    let result = (|| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        match fs::symlink_metadata(path) {
+            Ok(meta) if !meta.is_file() || meta.permissions().readonly() => {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            Err(err) if err.kind() != ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
+        if read(path)?.as_deref() != previous {
+            return Err(io::Error::other("file changed on disk"));
+        }
+        fs::rename(&temp, path)
+    })();
+    if result.is_err() {
+        fs::remove_file(temp)?;
+    }
+    result
 }
 
 #[cfg(test)]

@@ -75,6 +75,7 @@ fn main() -> eframe::Result {
                 max_dimension,
             )?;
             app.attach_instance(&cc.egui_ctx, instance);
+            app.attach_stars(&cc.egui_ctx, config_file);
             app.attach_persistence(persistence);
             Ok(Box::new(app))
         }),
