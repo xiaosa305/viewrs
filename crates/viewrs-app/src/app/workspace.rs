@@ -17,24 +17,24 @@ use super::{
 use crate::platform::{Platform, System};
 use viewrs_core::{DirectoryIndex, RgbaBuffer, TabId};
 
-struct Edited {
+pub(super) struct Edited {
     source: Arc<Snapshot>,
-    work: WorkingDocument,
+    pub work: WorkingDocument,
     exif_removed: bool,
 }
 
-struct Parked {
-    directory: Option<DirectoryIndex>,
+pub(super) struct Parked {
+    pub directory: Option<DirectoryIndex>,
     view: Option<View>,
-    playback: Playback,
-    edited: Option<Edited>,
+    pub playback: Playback,
+    pub edited: Option<Edited>,
 }
 
 type PreparedEdit = Result<(egui::ColorImage, egui::ColorImage), Key>;
 
 #[derive(Default)]
 pub(super) struct Workspace {
-    parked: HashMap<TabId, Parked>,
+    pub parked: HashMap<TabId, Parked>,
     restore: Option<JoinHandle<PreparedEdit>>,
     picker: Option<JoinHandle<Option<PathBuf>>>,
     pub queued: VecDeque<PathBuf>,
@@ -61,7 +61,7 @@ impl Drop for Workspace {
     }
 }
 
-fn color_image(buffer: &RgbaBuffer) -> egui::ColorImage {
+pub(super) fn color_image(buffer: &RgbaBuffer) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied(
         [buffer.width() as usize, buffer.height() as usize],
         buffer.as_bytes(),
@@ -86,7 +86,7 @@ impl Viewrs {
         }
     }
 
-    fn park(&mut self, id: TabId, mut image: LoadedImage) {
+    pub(super) fn park(&mut self, id: TabId, mut image: LoadedImage) {
         image.playback.align_to_display(image.session.source.frame);
         self.viewer.tabs.set_dirty(id, image.session.is_dirty());
         let edited = if image.session.has_edits() {
@@ -109,7 +109,7 @@ impl Viewrs {
         );
     }
 
-    fn reset_document_ui(&mut self, ctx: &egui::Context) {
+    pub(super) fn reset_document_ui(&mut self, ctx: &egui::Context) {
         self.inspector.release_image(ctx);
         self.cancel_color();
         self.reset_annotation();
@@ -161,7 +161,8 @@ impl Viewrs {
         ctx.request_repaint();
     }
 
-    fn load_active(&mut self, ctx: &egui::Context) {
+    pub(super) fn load_active(&mut self, ctx: &egui::Context) {
+        self.stop_slideshow();
         self.viewer.cancel_pending();
         self.filmstrip.clear();
         self.viewer.directory_gen = self.viewer.directory_gen.wrapping_add(1);
@@ -302,7 +303,11 @@ impl Viewrs {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
         let restoring = self.viewer.reopening();
+        let generation = self.viewer.directory_gen;
         if self.viewer.poll(ctx) {
+            if generation != self.viewer.directory_gen {
+                self.stop_slideshow();
+            }
             if let Some((id, image)) = self.viewer.previous.take() {
                 self.park(id, image);
                 self.filmstrip.clear();
@@ -327,7 +332,7 @@ impl Viewrs {
     pub(super) fn new_tab_button(&mut self, ui: &mut egui::Ui) {
         if ui
             .add_enabled(
-                !self.busy() && !self.viewer.loading(),
+                !self.busy() && !self.viewer.loading() && self.compare.is_none(),
                 egui::Button::new(text(self.language(), Key::NewTab)),
             )
             .clicked()

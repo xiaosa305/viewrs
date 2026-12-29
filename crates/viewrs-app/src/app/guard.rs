@@ -17,6 +17,7 @@ impl Viewrs {
         if self.pending.is_some() || self.workspace.picking() {
             return;
         }
+        self.exit_compare(ctx);
         let target = match &action {
             PendingAction::Navigate(key) => {
                 let Some(index) = self.viewer.navigation_target(*key) else {

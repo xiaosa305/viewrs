@@ -44,11 +44,20 @@ pub(super) struct Viewer {
     open_gen: u64,
     pub directory_gen: u64,
     scan_cancel: Option<CancelToken>,
-    decode_pool: DecodePool,
-    active_decode: Option<DecodeRequestId>,
+    pub(super) decode_pool: DecodePool,
+    pub(super) active_decode: Option<DecodeRequestId>,
     pending_directory: Option<Result<DirectoryIndex, Key>>,
     pending_position: Option<usize>,
     preloads: Vec<CancelToken>,
+}
+
+pub(super) fn decode_error(error: DecodeError) -> Key {
+    match error {
+        DecodeError::Io { source, .. } => scan::io_message(source),
+        DecodeError::UnsupportedFormat => Key::Unsupported,
+        DecodeError::LimitExceeded => Key::TooLarge,
+        _ => Key::DecodeError,
+    }
 }
 
 impl Viewer {
@@ -346,12 +355,7 @@ impl Viewer {
             }
             MediaDecodeEvent::Failed { error, .. } => {
                 self.cancel_pending();
-                self.error = Some(match error {
-                    DecodeError::Io { source, .. } => scan::io_message(source),
-                    DecodeError::UnsupportedFormat => Key::Unsupported,
-                    DecodeError::LimitExceeded => Key::TooLarge,
-                    _ => Key::DecodeError,
-                });
+                self.error = Some(decode_error(error));
             }
             MediaDecodeEvent::Cancelled { .. } => {
                 self.cancel_pending();

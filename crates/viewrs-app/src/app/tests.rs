@@ -33,7 +33,7 @@ impl Drop for Album {
     }
 }
 
-fn frame(
+pub(super) fn frame(
     ctx: &egui::Context,
     app: &mut Viewrs,
     key: Option<InputKey>,
@@ -226,7 +226,7 @@ fn first_frame_drop_supersedes_cli_and_opens_the_first_valid_path_after_paint() 
     eframe::App::on_exit(&mut app);
 }
 
-fn settle_workspace(ctx: &egui::Context, app: &mut Viewrs) {
+pub(super) fn settle_workspace(ctx: &egui::Context, app: &mut Viewrs) {
     let deadline = Instant::now() + Duration::from_secs(8);
     while app.viewer.loading() || app.busy() || !app.workspace.queued.is_empty() {
         frame(ctx, app, None, false);
@@ -235,7 +235,7 @@ fn settle_workspace(ctx: &egui::Context, app: &mut Viewrs) {
     }
 }
 
-fn loaded_app(ctx: &egui::Context, album: &Album) -> Viewrs {
+pub(super) fn loaded_app(ctx: &egui::Context, album: &Album) -> Viewrs {
     let first = album.image("1.pbm");
     album.image("2.pbm");
     let mut app = Viewrs::new(AppConfig::default(), true, vec![first], ctx.clone(), 8192).unwrap();
@@ -477,7 +477,7 @@ fn settle_job(ctx: &egui::Context, app: &mut Viewrs) {
     }
 }
 
-fn edited_app(ctx: &egui::Context, album: &Album) -> Viewrs {
+pub(super) fn edited_app(ctx: &egui::Context, album: &Album) -> Viewrs {
     let mut app = loaded_app(ctx, album);
     let image = app.viewer.current_image.as_mut().unwrap();
     assert!(image.session.working.is_none());
@@ -802,7 +802,7 @@ fn tool_position(ctx: &egui::Context, app: &mut Viewrs, key: Key) -> egui::Pos2 
         .unwrap()
 }
 
-fn click_tool(ctx: &egui::Context, app: &mut Viewrs, key: Key) {
+pub(super) fn click_tool(ctx: &egui::Context, app: &mut Viewrs, key: Key) {
     let pos = tool_position(ctx, app, key);
     let button = |pressed| egui::Event::PointerButton {
         pos,
@@ -887,7 +887,7 @@ fn pixel_toolbar_clicks_submit_once_and_resize_modal_blocks_shortcuts() {
     assert!(!app.pixel.active());
 }
 
-fn canvas_input(
+pub(super) fn canvas_input(
     ctx: &egui::Context,
     app: &mut Viewrs,
     events: Vec<egui::Event>,
@@ -922,7 +922,7 @@ fn draw_gesture(ctx: &egui::Context, app: &mut Viewrs, start: egui::Pos2, end: e
     );
 }
 
-fn annotation_app(ctx: &egui::Context, album: &Album) -> Viewrs {
+pub(super) fn annotation_app(ctx: &egui::Context, album: &Album) -> Viewrs {
     let mut app = loaded_app(ctx, album);
     app.switch_language();
     click_tool(ctx, &mut app, Key::AnnotationTools);
@@ -1191,6 +1191,8 @@ fn document_and_viewer_controls_fit_default_window_in_both_languages() {
             Key::Export,
             Key::Copy,
             Key::Compare,
+            Key::CompareView,
+            Key::Slideshow,
             Key::Undo,
             Key::Redo,
             Key::Fit,
@@ -1488,7 +1490,7 @@ fn close_during_resize_can_save_the_dirty_image_before_exiting() {
     assert!(album.0.join("1-edited.png").is_file());
 }
 
-fn loaded_media(ctx: &egui::Context, path: PathBuf) -> Viewrs {
+pub(super) fn loaded_media(ctx: &egui::Context, path: PathBuf) -> Viewrs {
     let mut app = Viewrs::new(AppConfig::default(), true, vec![path], ctx.clone(), 8192).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while app.session().is_none() || app.viewer.loading() {

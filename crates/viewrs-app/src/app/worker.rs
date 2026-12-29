@@ -139,6 +139,15 @@ fn compose(
     let (pixels, annotations) = work.map_or((source.as_rgba_buffer()?, &empty), |doc| {
         (&doc.state.pixels, &doc.state.annotations)
     });
+    composite(pixels, annotations, fonts, cancel)
+}
+
+pub(super) fn composite(
+    pixels: &RgbaBuffer,
+    annotations: &AnnotationDocument,
+    fonts: &[RasterFontRef],
+    cancel: &CancelToken,
+) -> Result<RgbaBuffer, Key> {
     composite_annotations(pixels, annotations, fonts, cancel).map_err(|error| match error {
         AnnotateError::Cancelled => Key::Cancelled,
         AnnotateError::MissingGlyph(_) => Key::MissingGlyph,

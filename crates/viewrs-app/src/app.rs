@@ -3,6 +3,7 @@ mod annotation_host;
 mod budget;
 mod canvas;
 mod color;
+mod compare;
 mod document;
 mod export;
 mod filmstrip;
@@ -16,6 +17,7 @@ mod preview;
 mod raster;
 mod scan;
 mod settings;
+mod slideshow;
 mod updates;
 mod viewer;
 mod worker;
@@ -47,6 +49,9 @@ pub struct Viewrs {
     first_frame: Option<u64>,
     paths: Vec<PathBuf>,
     workspace: workspace::Workspace,
+    compare: Option<compare::Compare>,
+    compare_worker: Option<compare::Worker>,
+    slideshow: slideshow::Slideshow,
     viewer: Viewer,
     canvas: Canvas,
     pixel: PixelTools,
@@ -102,6 +107,9 @@ impl Viewrs {
             notice: None,
             first_frame: None,
             workspace: Default::default(),
+            compare: None,
+            compare_worker: None,
+            slideshow: Default::default(),
             viewer: Viewer::new(ctx, max_dimension)?,
             canvas: Canvas::default(),
             pixel: PixelTools::default(),
@@ -310,6 +318,21 @@ impl Viewrs {
             }
             return;
         }
+        if self.compare.is_some() {
+            if !repeat && key == Escape && modifiers.is_none() {
+                self.exit_compare(ctx);
+            } else if !repeat
+                && settings::chord(key, modifiers)
+                    .and_then(|chord| self.config.input.action_for(chord))
+                    == Some(viewrs_core::BindableAction::Fullscreen)
+            {
+                self.toggle_fullscreen(ctx);
+            }
+            return;
+        }
+        if self.slideshow_key(ctx, key, repeat, modifiers) {
+            return;
+        }
         if let Some(binding) =
             settings::chord(key, modifiers).and_then(|chord| self.config.input.action_for(chord))
         {
@@ -389,6 +412,19 @@ impl Viewrs {
         }
     }
 
+    fn workspace_tools(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .add_enabled(
+                self.editable() && !self.color.open && !self.comparing,
+                egui::Button::new(text(self.language(), Key::CompareView)),
+            )
+            .clicked()
+        {
+            self.enter_compare(ui.ctx());
+        }
+        self.slideshow_controls(ui);
+    }
+
     fn toolbar(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
         let language = self.language();
         let label = |key| text(language, key);
@@ -461,6 +497,13 @@ impl Viewrs {
                     }
                 });
             }
+            let compact = ui.ctx().content_rect().height() < 320.;
+            if loaded && !compact {
+                Self::tool_row(ui, "workspace-tools", |ui| self.workspace_tools(ui));
+                if self.compare.is_some() {
+                    return;
+                }
+            }
             Self::tool_row(ui, "viewer", |ui| {
                 if !self.show_tabs() {
                     self.new_tab_button(ui);
@@ -532,6 +575,9 @@ impl Viewrs {
                 }
                 if loaded {
                     ui.toggle_value(&mut self.inspector.open, label(Key::Inspector));
+                    if compact {
+                        self.workspace_tools(ui);
+                    }
                 }
             });
             self.playback_bar(ui);
@@ -734,6 +780,7 @@ impl Viewrs {
             && self.export.is_none()
             && self.pending.is_none();
         self.comparing = shortcuts
+            && !self.slideshow_shortcut_down(&ctx)
             && self.editable()
             && ctx
                 .input(|input| input.focused && settings::compare_down(&self.config.input, input));
@@ -762,7 +809,9 @@ impl Viewrs {
                 self.key(&ctx, key, repeat, modifiers, &mut action);
             }
         }
-        self.poll_workspace(&ctx);
+        if self.compare.is_none() {
+            self.poll_workspace(&ctx);
+        }
         if !first
             && ctx.current_pass_index() == 0
             && !was_exporting
@@ -783,7 +832,13 @@ impl Viewrs {
         }
         if !self.fullscreen {
             self.tab_bar(ui);
-            self.toolbar(ui, &mut action);
+            if self.compare.is_none() {
+                self.toolbar(ui, &mut action);
+            }
+        }
+        if self.compare.is_some() {
+            self.show_compare(ui);
+            return;
         }
         let language = self.language();
         if let Some(index) = self.filmstrip.show(
@@ -911,6 +966,7 @@ impl Viewrs {
                 Color32::WHITE,
             );
         }
+        self.update_slideshow(&ctx);
         if self.pending.is_none()
             && self.pixel.modal()
             && let Some(size) = self.session().map(|session| session.size)
@@ -995,6 +1051,8 @@ impl eframe::App for Viewrs {
         self.updates = Default::default();
         self.instance = Default::default();
         self.canvas = Canvas::default();
+        self.compare = None;
+        self.compare_worker = None;
         self.workspace = Default::default();
         self.viewer.shutdown();
         self.persistence.take();
