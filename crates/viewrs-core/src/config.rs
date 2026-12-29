@@ -31,7 +31,23 @@ pub enum InstanceMode {
     Multiple,
 }
 
-#[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ExternalOpenMode {
+    #[default]
+    NewTab,
+    ReplaceCurrent,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+fn default_interval() -> u64 {
+    3
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct AppConfig {
     pub language: Language,
     #[serde(default)]
@@ -42,6 +58,30 @@ pub struct AppConfig {
     pub check_updates_on_startup: bool,
     #[serde(default)]
     pub input: InputBindings,
+    #[serde(default = "default_interval")]
+    pub slideshow_interval_secs: u64,
+    #[serde(default = "enabled")]
+    pub slideshow_loop: bool,
+    #[serde(default = "enabled")]
+    pub icc_enabled: bool,
+    #[serde(default)]
+    pub external_open_mode: ExternalOpenMode,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            language: Language::default(),
+            theme: ThemeMode::default(),
+            instance_mode: InstanceMode::default(),
+            check_updates_on_startup: false,
+            input: InputBindings::default(),
+            slideshow_interval_secs: default_interval(),
+            slideshow_loop: true,
+            icc_enabled: true,
+            external_open_mode: ExternalOpenMode::default(),
+        }
+    }
 }
 
 impl AppConfig {
@@ -83,6 +123,9 @@ mod tests {
             assert_eq!(config.instance_mode, InstanceMode::Single);
             assert!(!config.check_updates_on_startup);
             assert_eq!(config.input, InputBindings::default());
+            assert_eq!(config.slideshow_interval_secs, 3);
+            assert!(config.slideshow_loop && config.icc_enabled);
+            assert_eq!(config.external_open_mode, ExternalOpenMode::NewTab);
             let saved = config.to_json_pretty().unwrap();
             assert_eq!(AppConfig::from_json_str(&saved).unwrap(), config);
             let value: serde_json::Value = serde_json::from_str(&saved).unwrap();
@@ -90,6 +133,7 @@ mod tests {
                 serde_json::json!({"language": value["language"]}).to_string(),
                 json
             );
+            assert_eq!(value["external_open_mode"], "new-tab");
             assert_eq!(value["theme"], "dark");
             assert_eq!(value["instance_mode"], "single");
         }

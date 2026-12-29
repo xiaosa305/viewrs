@@ -233,6 +233,39 @@ impl ViewportTransform {
         })
     }
 
+    pub(crate) fn centered_on(
+        image: ImageSize,
+        viewport: ViewportSize,
+        center: ImagePoint,
+        scale: f64,
+        limits: ZoomLimits,
+    ) -> Result<Self, ViewportError> {
+        image.validate()?;
+        viewport.validate()?;
+        if !positive(scale) {
+            return Err(ViewportError::OutOfRange);
+        }
+        let scale = scale.clamp(limits.min_scale, limits.max_scale);
+        let offset = ScreenVec {
+            x: (-center.x).mul_add(scale, viewport.width / 2.0),
+            y: (-center.y).mul_add(scale, viewport.height / 2.0),
+        };
+        if !offset.x.is_finite()
+            || !offset.y.is_finite()
+            || !(f64::from(image.width) * scale).is_finite()
+            || !(f64::from(image.height) * scale).is_finite()
+        {
+            return Err(ViewportError::OutOfRange);
+        }
+        let mut view = Self {
+            scale,
+            offset,
+            limits,
+        };
+        view.clamp_pan(image, viewport);
+        Ok(view)
+    }
+
     pub fn image_to_screen(self, point: ImagePoint) -> Option<ScreenPoint> {
         let x = point.x.mul_add(self.scale, self.offset.x);
         let y = point.y.mul_add(self.scale, self.offset.y);

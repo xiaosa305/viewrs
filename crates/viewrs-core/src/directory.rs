@@ -62,6 +62,24 @@ impl DirectoryIndex {
         index
     }
 
+    pub fn filtered(&self, mut include: impl FnMut(&Path) -> bool) -> Self {
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|path| include(path))
+            .cloned()
+            .collect();
+        let current = self
+            .current()
+            .and_then(|path| entries.iter().position(|entry| entry == path))
+            .or_else(|| (!entries.is_empty()).then_some(0));
+        Self { entries, current }
+    }
+
+    pub fn starred(&self, stars: &crate::StarStore) -> Self {
+        self.filtered(|path| stars.is_starred(path))
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -167,7 +185,7 @@ fn component_key(component: std::path::Component<'_>) -> Vec<u8> {
 }
 
 #[cfg(windows)]
-fn single_mapping(original: char, mut mapped: impl Iterator<Item = char>) -> char {
+pub(crate) fn single_mapping(original: char, mut mapped: impl Iterator<Item = char>) -> char {
     match (mapped.next(), mapped.next()) {
         (Some(single), None) => single,
         _ => original,
