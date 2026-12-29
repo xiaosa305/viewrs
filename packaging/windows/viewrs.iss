@@ -1,5 +1,5 @@
 #ifndef AppVersion
-#define AppVersion "0.1.0"
+#define AppVersion "0.3.0"
 #endif
 #ifndef BinaryPath
 #define BinaryPath "..\..\target\release\viewrs.exe"

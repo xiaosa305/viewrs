@@ -244,4 +244,36 @@ mod packaging_tests {
             assert!(script.contains(operation), "{operation}");
         }
     }
+
+    #[test]
+    fn release_workflow_checks_versions_and_only_publishes_tag_pushes() {
+        let workflow = include_str!("../../../.github/workflows/release.yml");
+        for required in [
+            "tags: ['v*']",
+            "workflow_dispatch:",
+            "contents: write",
+            "persist-credentials: false",
+            r#"tomllib.load(manifest)["workspace"]["package"]["version"]"#,
+            r#"os.environ["GITHUB_REF"] != f"refs/tags/v{version}""#,
+            "rustup override set 1.100.1-x86_64-pc-windows-msvc",
+            "cargo fmt --all -- --check",
+            "cargo clippy --workspace --all-targets --locked -- -D warnings",
+            "cargo test --workspace --locked",
+            "cargo check --workspace --all-targets --locked",
+            "Inno Setup 6",
+            "pwsh -File packaging/windows/package.ps1",
+            "Get-FileHash",
+        ] {
+            assert!(workflow.contains(required), "{required}");
+        }
+        let publish = workflow.rsplit_once("      - name:").unwrap().1;
+        assert!(publish.contains("if: github.event_name == 'push' && github.ref_type == 'tag'"));
+        assert!(publish.contains("gh release create $env:GITHUB_REF_NAME --verify-tag"));
+        assert!(
+            publish.contains(
+                r#""$base-setup.exe" "$base-portable.zip" "target/package/SHA256SUMS.txt""#
+            )
+        );
+        assert_eq!(workflow.matches("gh release create").count(), 1);
+    }
 }
