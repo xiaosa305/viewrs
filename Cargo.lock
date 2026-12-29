@@ -3377,6 +3377,7 @@ dependencies = [
  "image",
  "jxl-oxide",
  "kamadak-exif",
+ "moxcms",
  "resvg",
  "viewrs-core",
 ]

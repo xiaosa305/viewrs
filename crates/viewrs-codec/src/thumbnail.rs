@@ -1,6 +1,6 @@
 use crate::{
-    CacheStats, CancelToken, DecodeError, DecodeLimits, DecodeRequestId, FileStamp, ImageCache,
-    ImageFormat,
+    CacheStats, CancelToken, DecodeError, DecodeLimits, DecodeOptions, DecodeRequestId, FileStamp,
+    ImageCache, ImageFormat,
     cancel::check_cancelled,
     decode::{detect_format, guarded_decode, read_input},
 };
@@ -20,6 +20,16 @@ pub fn decode_thumbnail_path(
     limits: &DecodeLimits,
     cancel: &CancelToken,
 ) -> Result<RgbaBuffer, DecodeError> {
+    decode_thumbnail_path_with_options(path, max_edge, limits, DecodeOptions::default(), cancel)
+}
+
+pub fn decode_thumbnail_path_with_options(
+    path: &Path,
+    max_edge: u32,
+    limits: &DecodeLimits,
+    options: DecodeOptions,
+    cancel: &CancelToken,
+) -> Result<RgbaBuffer, DecodeError> {
     check_cancelled(cancel)?;
     if max_edge == 0 {
         return Err(DecodeError::InvalidDimensions);
@@ -29,7 +39,8 @@ pub fn decode_thumbnail_path(
     if format == ImageFormat::Svg {
         return crate::svg::thumbnail(&bytes, max_edge, limits, cancel);
     }
-    let source = guarded_decode(|| crate::media::first_frame(&bytes, format, limits, cancel))?;
+    let source =
+        guarded_decode(|| crate::media::first_frame(&bytes, format, limits, options, cancel))?;
     check_cancelled(cancel)?;
     let target = target_size(source.size(), max_edge);
     if target == source.size() {
@@ -130,6 +141,7 @@ pub enum ThumbnailSubmitError {
 }
 
 struct Job {
+    options: DecodeOptions,
     id: DecodeRequestId,
     path: PathBuf,
     max_edge: u32,
@@ -139,6 +151,7 @@ struct Job {
 const MAX_IN_FLIGHT: usize = 64;
 
 struct State {
+    options: DecodeOptions,
     last_id: u64,
     stopped: bool,
     pending: VecDeque<Job>,
@@ -187,6 +200,7 @@ impl ThumbnailPool {
     ) -> Result<Self, DecodeError> {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
+                options: DecodeOptions::default(),
                 last_id: 0,
                 stopped: false,
                 pending: VecDeque::new(),
@@ -228,7 +242,9 @@ impl ThumbnailPool {
         }
         state.last_id += 1;
         let id = DecodeRequestId(state.last_id);
+        let options = state.options;
         state.pending.push_back(Job {
+            options,
             id,
             path,
             max_edge,
@@ -254,6 +270,11 @@ impl ThumbnailPool {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         state.pop_event()
+    }
+
+    /// 仅影响后续提交的任务。已提交的任务仍按原选项解码和缓存。
+    pub fn set_decode_options(&self, options: DecodeOptions) {
+        lock(&self.shared.state).options = options;
     }
 
     pub fn cache_stats(&self) -> CacheStats {
@@ -315,12 +336,22 @@ impl Shared {
             let mut verified = None;
             let result = check_cancelled(&job.cancel).and_then(|_| {
                 let before = stamp(&job.path);
-                if let Some(image) = lock(&self.state).cache.get_thumbnail(&key, before) {
+                if let Some(image) =
+                    lock(&self.state)
+                        .cache
+                        .get_thumbnail(&key, before, job.options)
+                {
                     from_cache = true;
                     return Ok(image);
                 }
                 let image = guarded_decode(|| {
-                    decode_thumbnail_path(&job.path, job.max_edge, &self.limits, &job.cancel)
+                    decode_thumbnail_path_with_options(
+                        &job.path,
+                        job.max_edge,
+                        &self.limits,
+                        job.options,
+                        &job.cancel,
+                    )
                 })?;
                 check_cancelled(&job.cancel)?;
                 verified = before.filter(|&value| Some(value) == stamp(&job.path));
@@ -332,7 +363,9 @@ impl Shared {
             if let Ok(image) = &result
                 && verified.is_some()
             {
-                state.cache.insert_thumbnail(key, verified, image.clone());
+                state
+                    .cache
+                    .insert_thumbnail(key, verified, image.clone(), job.options);
             }
             let event = ThumbnailEvent {
                 request_id: job.id,

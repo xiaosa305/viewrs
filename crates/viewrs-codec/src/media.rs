@@ -1,10 +1,10 @@
 use std::{io::Cursor, path::Path, sync::Arc};
 
 use crate::{
-    CancelToken, DecodeError, DecodeLimits, DecodedImage, ImageFormat,
+    CancelToken, DecodeError, DecodeLimits, DecodeOptions, DecodedImage, ImageFormat,
     cancel::check_cancelled,
     decode::{check_orientation, decode_error, detect_format, image_limits, read_input},
-    decode_bytes,
+    decode_bytes_with_options,
 };
 use image::{
     AnimationDecoder, DynamicImage, ImageDecoder,
@@ -86,8 +86,17 @@ pub fn decode_media_path(
     limits: &DecodeLimits,
     cancel: &CancelToken,
 ) -> Result<DecodedMedia, DecodeError> {
+    decode_media_path_with_options(path, limits, DecodeOptions::default(), cancel)
+}
+
+pub fn decode_media_path_with_options(
+    path: &Path,
+    limits: &DecodeLimits,
+    options: DecodeOptions,
+    cancel: &CancelToken,
+) -> Result<DecodedMedia, DecodeError> {
     let (bytes, hint) = read_input(path, limits, cancel)?;
-    decode_media_bytes(&bytes, hint, limits, cancel)
+    decode_media_bytes_with_options(&bytes, hint, limits, options, cancel)
 }
 
 pub fn decode_media_bytes(
@@ -96,17 +105,28 @@ pub fn decode_media_bytes(
     limits: &DecodeLimits,
     cancel: &CancelToken,
 ) -> Result<DecodedMedia, DecodeError> {
+    decode_media_bytes_with_options(bytes, hint_format, limits, DecodeOptions::default(), cancel)
+}
+
+pub fn decode_media_bytes_with_options(
+    bytes: &[u8],
+    hint_format: Option<ImageFormat>,
+    limits: &DecodeLimits,
+    options: DecodeOptions,
+    cancel: &CancelToken,
+) -> Result<DecodedMedia, DecodeError> {
     let format = detect_format(bytes, hint_format, limits, cancel)?;
-    decode_media(bytes, format, false, limits, cancel)
+    decode_media(bytes, format, false, limits, options, cancel)
 }
 
 pub(crate) fn first_frame(
     bytes: &[u8],
     format: ImageFormat,
     limits: &DecodeLimits,
+    options: DecodeOptions,
     cancel: &CancelToken,
 ) -> Result<RgbaBuffer, DecodeError> {
-    match decode_media(bytes, format, true, limits, cancel)? {
+    match decode_media(bytes, format, true, limits, options, cancel)? {
         DecodedMedia::Static(image) => Arc::try_unwrap(image)
             .map(DecodedImage::into_rgba_buffer)
             .map_err(|_| DecodeError::DecodeFailed("unexpected shared frame".into())),
@@ -119,6 +139,7 @@ fn decode_media(
     format: ImageFormat,
     first_only: bool,
     limits: &DecodeLimits,
+    options: DecodeOptions,
     cancel: &CancelToken,
 ) -> Result<DecodedMedia, DecodeError> {
     let input = Cursor::new(bytes);
@@ -129,7 +150,7 @@ fn decode_media(
         ImageFormat::Gif => {
             let mut decoder = GifDecoder::new(input).map_err(decode_error)?;
             let (count, plays) = layout::gif(bytes, first_only, limits, cancel)?;
-            let info = AnimationInfo::read(&mut decoder, format, count, limits, cancel)?;
+            let info = AnimationInfo::read(&mut decoder, format, count, limits, options, cancel)?;
             info.set_workspace(&mut decoder, limits, 3)?;
             return info.decode(decoder.into_frames(), plays, limits, cancel);
         }
@@ -146,6 +167,7 @@ fn decode_media(
                         layout::apng(bytes, cancel)?
                     },
                     limits,
+                    options,
                     cancel,
                 )?;
                 info.set_workspace(&mut decoder, limits, 4)?;
@@ -166,6 +188,7 @@ fn decode_media(
                         layout::webp(bytes, cancel)?
                     },
                     limits,
+                    options,
                     cancel,
                 )?;
                 let plays = decoder.loop_count().into();
@@ -174,7 +197,7 @@ fn decode_media(
         }
         _ => {}
     }
-    let image = decode_bytes(bytes, Some(format), limits, cancel)?;
+    let image = decode_bytes_with_options(bytes, Some(format), limits, options, cancel)?;
     let media = DecodedMedia::Static(Arc::new(image));
     if media.byte_size() as u64 > limits.max_alloc_bytes {
         return Err(DecodeError::LimitExceeded);
@@ -183,6 +206,7 @@ fn decode_media(
 }
 
 struct AnimationInfo {
+    transform: crate::icc::ProfileTransform,
     format: ImageFormat,
     count: usize,
     dimensions: (u32, u32),
@@ -196,6 +220,7 @@ impl AnimationInfo {
         format: ImageFormat,
         count: usize,
         limits: &DecodeLimits,
+        options: DecodeOptions,
         cancel: &CancelToken,
     ) -> Result<Self, DecodeError> {
         check_cancelled(cancel)?;
@@ -225,6 +250,7 @@ impl AnimationInfo {
             return Err(DecodeError::LimitExceeded);
         }
         Ok(Self {
+            transform: crate::icc::ProfileTransform::read(decoder, options, limits),
             format,
             count,
             dimensions,
@@ -260,6 +286,7 @@ impl AnimationInfo {
         cancel: &CancelToken,
     ) -> Result<DecodedMedia, DecodeError> {
         let mut frames = Vec::new();
+        let mut icc_status = crate::ColorProfileStatus::None;
         let mut bytes = self.raw_exif.as_ref().map_or(0, Vec::len) as u64;
         for _ in 0..self.count {
             check_cancelled(cancel)?;
@@ -292,8 +319,9 @@ impl AnimationInfo {
             {
                 return Err(DecodeError::LimitExceeded);
             }
-            let buffer = RgbaBuffer::new(size, rgba.into_raw())
+            let mut buffer = RgbaBuffer::new(size, rgba.into_raw())
                 .map_err(|_| DecodeError::InvalidDimensions)?;
+            icc_status = self.transform.apply(&mut buffer, cancel)?;
             frames.push(AnimationFrame { buffer, delay_ms });
         }
         check_cancelled(cancel)?;
@@ -301,6 +329,7 @@ impl AnimationInfo {
             && let Some(frame) = frames.pop()
         {
             return Ok(DecodedMedia::Static(Arc::new(DecodedImage {
+                icc_status,
                 buffer: frame.buffer,
                 format: self.format,
                 orientation: self.orientation.into(),

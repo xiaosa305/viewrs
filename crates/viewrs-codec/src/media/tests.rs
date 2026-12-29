@@ -1,6 +1,6 @@
 use super::*;
 use crate::{
-    FileStamp, ImageCache,
+    FileStamp, ImageCache, decode_bytes,
     tests::{Sample, animated_webp},
 };
 use image::{
@@ -268,6 +268,7 @@ fn exact_frame_and_byte_budgets_and_independent_input_limit() {
 fn cancellation_during_next_frame_discards_partial_results() {
     let cancel = CancelToken::new();
     let info = AnimationInfo {
+        transform: crate::icc::ProfileTransform::Unchanged(crate::ColorProfileStatus::None),
         format: ImageFormat::Gif,
         count: 3,
         dimensions: (3, 2),
@@ -328,4 +329,43 @@ fn shared_lru_counts_exif_and_never_returns_a_preview_as_full_media() {
     assert!(Arc::ptr_eq(&cache.get_media(a, stamp).unwrap(), &animation));
     cache.set_max_bytes(animation.byte_size() - 1);
     assert!(cache.is_empty());
+}
+
+#[test]
+fn apng_profile_applies_to_each_frame_and_thumbnail_source() {
+    let mut profile = moxcms::ColorProfile::new_srgb();
+    std::mem::swap(&mut profile.red_colorant, &mut profile.blue_colorant);
+    let png = crate::icc::tests::png(
+        profile.encode().unwrap(),
+        &RED,
+        image::ExtendedColorType::Rgba8,
+    );
+    let index = png.windows(4).position(|w| w == b"iCCP").unwrap();
+    let len = u32::from_be_bytes(png[index - 4..index].try_into().unwrap()) as usize;
+    let mut bytes = apng((1, 1), 0, &[]);
+    bytes.splice(33..33, png[index - 4..index + len + 8].iter().copied());
+    let limits = DecodeLimits::default();
+    let cancel = CancelToken::new();
+    for enabled in [false, true] {
+        let options = DecodeOptions {
+            icc_enabled: enabled,
+        };
+        let decoded =
+            decode_media_bytes_with_options(&bytes, None, &limits, options, &cancel).unwrap();
+        let DecodedMedia::Animated(animation) = decoded else {
+            panic!()
+        };
+        let first = first_frame(&bytes, ImageFormat::Png, &limits, options, &cancel).unwrap();
+        assert_eq!(first, animation.frames[0].buffer);
+        for (frame, expected) in
+            animation
+                .frames
+                .iter()
+                .zip(if enabled { [BLUE, RED] } else { [RED, BLUE] })
+        {
+            for (&actual, want) in frame.buffer.as_bytes().iter().zip(expected) {
+                assert!(actual.abs_diff(want) <= 1, "{actual} vs {want}");
+            }
+        }
+    }
 }

@@ -12,6 +12,7 @@ use crate::{
 pub(crate) fn decode(
     bytes: &[u8],
     limits: &DecodeLimits,
+    options: crate::DecodeOptions,
     cancel: &CancelToken,
 ) -> Result<DecodedImage, DecodeError> {
     check_cancelled(cancel)?;
@@ -90,8 +91,13 @@ pub(crate) fn decode(
         unpremultiply(&mut rgba, cancel)?;
     }
     check_cancelled(cancel)?;
+    let mut buffer = RgbaBuffer::new(size, rgba).map_err(|_| DecodeError::InvalidDimensions)?;
+    let profile = options.icc_enabled.then(|| image.rendered_icc());
+    let transform =
+        crate::icc::ProfileTransform::new(profile.as_deref(), channels <= 2, options, limits);
     Ok(DecodedImage {
-        buffer: RgbaBuffer::new(size, rgba).map_err(|_| DecodeError::InvalidDimensions)?,
+        icc_status: transform.apply(&mut buffer, cancel)?,
+        buffer,
         format: ImageFormat::Jxl,
         orientation,
         raw_exif,

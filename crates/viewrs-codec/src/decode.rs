@@ -8,7 +8,8 @@ use image::{DynamicImage, ImageDecoder, ImageError, ImageReader, Limits, metadat
 use viewrs_core::{ImageSize, RgbaBuffer};
 
 use crate::{
-    CancelToken, DecodeError, DecodeLimits, DecodedImage, ImageFormat, cancel::check_cancelled,
+    CancelToken, DecodeError, DecodeLimits, DecodeOptions, DecodedImage, ImageFormat,
+    cancel::check_cancelled,
 };
 
 pub fn decode_path(
@@ -16,8 +17,17 @@ pub fn decode_path(
     limits: &DecodeLimits,
     cancel: &CancelToken,
 ) -> Result<DecodedImage, DecodeError> {
+    decode_path_with_options(path, limits, DecodeOptions::default(), cancel)
+}
+
+pub fn decode_path_with_options(
+    path: &Path,
+    limits: &DecodeLimits,
+    options: DecodeOptions,
+    cancel: &CancelToken,
+) -> Result<DecodedImage, DecodeError> {
     let (bytes, hint) = read_input(path, limits, cancel)?;
-    decode_bytes(&bytes, hint, limits, cancel)
+    decode_bytes_with_options(&bytes, hint, limits, options, cancel)
 }
 
 pub(crate) fn read_input(
@@ -51,10 +61,24 @@ pub fn decode_bytes(
     limits: &DecodeLimits,
     cancel: &CancelToken,
 ) -> Result<DecodedImage, DecodeError> {
+    decode_bytes_with_options(bytes, hint_format, limits, DecodeOptions::default(), cancel)
+}
+
+pub fn decode_bytes_with_options(
+    bytes: &[u8],
+    hint_format: Option<ImageFormat>,
+    limits: &DecodeLimits,
+    options: DecodeOptions,
+    cancel: &CancelToken,
+) -> Result<DecodedImage, DecodeError> {
     let format = detect_format(bytes, hint_format, limits, cancel)?;
     let native = match format {
-        ImageFormat::Avif => return guarded_decode(|| crate::avif::decode(bytes, limits, cancel)),
-        ImageFormat::Jxl => return guarded_decode(|| crate::jxl::decode(bytes, limits, cancel)),
+        ImageFormat::Avif => {
+            return guarded_decode(|| crate::avif::decode(bytes, limits, options, cancel));
+        }
+        ImageFormat::Jxl => {
+            return guarded_decode(|| crate::jxl::decode(bytes, limits, options, cancel));
+        }
         ImageFormat::Svg => return crate::svg::decode(bytes, limits, cancel),
         _ => format.format().ok_or(DecodeError::UnsupportedFormat)?,
     };
@@ -74,6 +98,8 @@ pub fn decode_bytes(
         return Err(DecodeError::LimitExceeded);
     }
     // 与方向读取保持一致，元数据不可读时仍尝试解码像素。
+    let transform = crate::icc::ProfileTransform::read(&mut decoder, options, limits);
+    check_cancelled(cancel)?;
     let raw_exif = decoder.exif_metadata().unwrap_or(None);
     check_cancelled(cancel)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
@@ -92,9 +118,11 @@ pub fn decode_bytes(
     if u64::from(size.width) * u64::from(size.height) != pixels {
         return Err(DecodeError::InvalidDimensions);
     }
+    let mut buffer =
+        RgbaBuffer::new(size, rgba.into_raw()).map_err(|_| DecodeError::InvalidDimensions)?;
     Ok(DecodedImage {
-        buffer: RgbaBuffer::new(size, rgba.into_raw())
-            .map_err(|_| DecodeError::InvalidDimensions)?,
+        icc_status: transform.apply(&mut buffer, cancel)?,
+        buffer,
         format,
         orientation: orientation.into(),
         raw_exif,

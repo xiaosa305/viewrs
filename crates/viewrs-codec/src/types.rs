@@ -123,6 +123,7 @@ impl From<ExifOrientation> for Orientation {
 /// 原始方向保留在 orientation 中，尺寸和紧密排列的 RGBA8 像素均已修正。
 #[derive(Debug)]
 pub struct DecodedImage {
+    pub(crate) icc_status: crate::ColorProfileStatus,
     pub(crate) buffer: RgbaBuffer,
     pub(crate) format: ImageFormat,
     pub(crate) orientation: ExifOrientation,
@@ -130,6 +131,9 @@ pub struct DecodedImage {
 }
 
 impl DecodedImage {
+    pub fn icc_status(&self) -> crate::ColorProfileStatus {
+        self.icc_status
+    }
     pub fn size(&self) -> ImageSize {
         self.buffer.size()
     }
@@ -159,6 +163,17 @@ impl DecodedImage {
     }
     pub fn byte_size(&self) -> usize {
         self.buffer.byte_size()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct DecodeOptions {
+    pub icc_enabled: bool,
+}
+
+impl Default for DecodeOptions {
+    fn default() -> Self {
+        Self { icc_enabled: true }
     }
 }
 

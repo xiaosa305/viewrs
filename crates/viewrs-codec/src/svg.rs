@@ -73,6 +73,7 @@ pub(crate) fn decode(
 ) -> Result<DecodedImage, DecodeError> {
     let (tree, size) = parse_tree(source(bytes)?, limits, cancel)?;
     Ok(DecodedImage {
+        icc_status: crate::ColorProfileStatus::None,
         buffer: render(&tree, size, limits, cancel)?,
         format: ImageFormat::Svg,
         orientation: ExifOrientation::Normal,

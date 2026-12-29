@@ -307,3 +307,20 @@ fn callback_can_collect_published_result_and_stop_worker() {
     pool.shutdown();
     assert!(pool.recv().is_none());
 }
+
+#[test]
+fn thumbnail_cache_keeps_icc_modes_separate() {
+    let file = Sample::new("png", &crate::icc::tests::icc_png());
+    let pool = ThumbnailPool::new(Default::default()).unwrap();
+    for (icc_enabled, hit) in [(true, false), (false, false), (true, true), (false, true)] {
+        pool.set_decode_options(DecodeOptions { icc_enabled });
+        pool.submit(file.0.clone(), 1, CancelToken::new()).unwrap();
+        let event = pool.recv().unwrap();
+        assert_eq!(event.from_cache, hit);
+        assert_eq!(
+            event.result.unwrap().as_bytes() == [180, 90, 60, 127],
+            !icc_enabled
+        );
+    }
+    assert_eq!(pool.cache_stats().current_bytes, 8);
+}

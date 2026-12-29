@@ -6,7 +6,7 @@ use std::{
     time::SystemTime,
 };
 
-use crate::{DecodedImage, DecodedMedia};
+use crate::{DecodeOptions, DecodedImage, DecodedMedia};
 use viewrs_core::RgbaBuffer;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,6 +52,7 @@ impl Cached {
 
 struct Entry {
     path: PathBuf,
+    options: DecodeOptions,
     stamp: FileStamp,
     image: Cached,
     bytes: usize,
@@ -60,7 +61,8 @@ struct Entry {
 }
 
 pub struct ImageCache {
-    indices: HashMap<PathBuf, usize>,
+    // 两种 ICC 模式分别按路径索引，共用一条 LRU 链和字节预算。
+    indices: [HashMap<PathBuf, usize>; 2],
     entries: Vec<Entry>,
     oldest: Option<usize>,
     newest: Option<usize>,
@@ -71,7 +73,7 @@ pub struct ImageCache {
 impl ImageCache {
     pub fn new(max_bytes: usize) -> Self {
         Self {
-            indices: HashMap::new(),
+            indices: Default::default(),
             entries: Vec::new(),
             oldest: None,
             newest: None,
@@ -85,7 +87,16 @@ impl ImageCache {
         path: &Path,
         expected_stamp: Option<FileStamp>,
     ) -> Option<Arc<DecodedImage>> {
-        let index = self.lookup(path, expected_stamp?)?;
+        self.get_with_options(path, expected_stamp, DecodeOptions::default())
+    }
+
+    pub fn get_with_options(
+        &mut self,
+        path: &Path,
+        expected_stamp: Option<FileStamp>,
+        options: DecodeOptions,
+    ) -> Option<Arc<DecodedImage>> {
+        let index = self.lookup(path, expected_stamp?, options)?;
         let image = self.entries[index].image.image()?;
         self.detach(index);
         self.append(index);
@@ -97,7 +108,16 @@ impl ImageCache {
         path: &Path,
         expected_stamp: Option<FileStamp>,
     ) -> Option<Arc<DecodedMedia>> {
-        let index = self.lookup(path, expected_stamp?)?;
+        self.get_media_with_options(path, expected_stamp, DecodeOptions::default())
+    }
+
+    pub fn get_media_with_options(
+        &mut self,
+        path: &Path,
+        expected_stamp: Option<FileStamp>,
+        options: DecodeOptions,
+    ) -> Option<Arc<DecodedMedia>> {
+        let index = self.lookup(path, expected_stamp?, options)?;
         let Cached::Media(media) = &self.entries[index].image else {
             return None;
         };
@@ -111,8 +131,9 @@ impl ImageCache {
         &mut self,
         key: &Path,
         stamp: Option<FileStamp>,
+        options: DecodeOptions,
     ) -> Option<Arc<RgbaBuffer>> {
-        let index = self.lookup(key, stamp?)?;
+        let index = self.lookup(key, stamp?, options)?;
         let Cached::Thumbnail(image) = &self.entries[index].image else {
             return None;
         };
@@ -127,12 +148,13 @@ impl ImageCache {
         key: PathBuf,
         stamp: Option<FileStamp>,
         image: Arc<RgbaBuffer>,
+        options: DecodeOptions,
     ) -> bool {
-        self.insert_entry(key, stamp, Cached::Thumbnail(image))
+        self.insert_entry(key, stamp, options, Cached::Thumbnail(image))
     }
 
-    fn lookup(&mut self, path: &Path, stamp: FileStamp) -> Option<usize> {
-        let index = *self.indices.get(path)?;
+    fn lookup(&mut self, path: &Path, stamp: FileStamp, options: DecodeOptions) -> Option<usize> {
+        let index = *self.indices[usize::from(options.icc_enabled)].get(path)?;
         if self.entries[index].stamp != stamp {
             self.remove_at(index);
             return None;
@@ -146,7 +168,17 @@ impl ImageCache {
         stamp: Option<FileStamp>,
         image: Arc<DecodedImage>,
     ) -> bool {
-        self.insert_entry(path, stamp, Cached::FirstFrame(image))
+        self.insert_with_options(path, stamp, image, DecodeOptions::default())
+    }
+
+    pub fn insert_with_options(
+        &mut self,
+        path: PathBuf,
+        stamp: Option<FileStamp>,
+        image: Arc<DecodedImage>,
+        options: DecodeOptions,
+    ) -> bool {
+        self.insert_entry(path, stamp, options, Cached::FirstFrame(image))
     }
 
     pub fn insert_media(
@@ -155,10 +187,26 @@ impl ImageCache {
         stamp: Option<FileStamp>,
         media: Arc<DecodedMedia>,
     ) -> bool {
-        self.insert_entry(path, stamp, Cached::Media(media))
+        self.insert_media_with_options(path, stamp, media, DecodeOptions::default())
     }
 
-    fn insert_entry(&mut self, path: PathBuf, stamp: Option<FileStamp>, image: Cached) -> bool {
+    pub fn insert_media_with_options(
+        &mut self,
+        path: PathBuf,
+        stamp: Option<FileStamp>,
+        media: Arc<DecodedMedia>,
+        options: DecodeOptions,
+    ) -> bool {
+        self.insert_entry(path, stamp, options, Cached::Media(media))
+    }
+
+    fn insert_entry(
+        &mut self,
+        path: PathBuf,
+        stamp: Option<FileStamp>,
+        options: DecodeOptions,
+        image: Cached,
+    ) -> bool {
         let Some(stamp) = stamp else {
             return false;
         };
@@ -175,12 +223,13 @@ impl ImageCache {
         if bytes == 0 || bytes > self.max_bytes {
             return false;
         }
-        self.remove(&path);
+        self.remove_with_options(&path, options);
         self.evict_to(self.max_bytes - bytes);
         let index = self.entries.len();
-        self.indices.insert(path.clone(), index);
+        self.indices[usize::from(options.icc_enabled)].insert(path.clone(), index);
         self.entries.push(Entry {
             path,
+            options,
             stamp,
             image,
             bytes,
@@ -198,7 +247,15 @@ impl ImageCache {
     }
 
     pub fn remove(&mut self, path: &Path) -> Option<Arc<DecodedImage>> {
-        let index = *self.indices.get(path)?;
+        self.remove_with_options(path, DecodeOptions::default())
+    }
+
+    pub fn remove_with_options(
+        &mut self,
+        path: &Path,
+        options: DecodeOptions,
+    ) -> Option<Arc<DecodedImage>> {
+        let index = *self.indices[usize::from(options.icc_enabled)].get(path)?;
         self.remove_at(index).image()
     }
 
@@ -258,11 +315,11 @@ impl ImageCache {
     fn remove_at(&mut self, index: usize) -> Cached {
         self.detach(index);
         let entry = self.entries.swap_remove(index);
-        self.indices.remove(&entry.path);
+        self.indices[usize::from(entry.options.icc_enabled)].remove(&entry.path);
         self.current_bytes -= entry.bytes;
         // 末项移到空位后，修正路径索引、相邻节点及端点。
         if let Some(moved) = self.entries.get(index) {
-            self.indices.insert(moved.path.clone(), index);
+            self.indices[usize::from(moved.options.icc_enabled)].insert(moved.path.clone(), index);
             let (prev, next) = (moved.prev, moved.next);
             if let Some(i) = prev {
                 self.entries[i].next = Some(index);
