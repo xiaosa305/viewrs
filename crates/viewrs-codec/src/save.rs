@@ -22,9 +22,25 @@ pub fn export_to_path(
     options: &ExportOptions,
     cancel: &CancelToken,
 ) -> Result<ExportOutcome, EncodeError> {
+    export_to_path_with_commit(image, path, options, cancel, replace)
+}
+
+fn replace(temp: &Path, target: &Path) -> io::Result<()> {
+    fs::rename(temp, target)
+}
+
+/// The callback receives a synced temporary file and the target. It must publish
+/// the temporary file atomically on success and leave it for cleanup on failure.
+pub fn export_to_path_with_commit(
+    image: &RgbaBuffer,
+    path: &Path,
+    options: &ExportOptions,
+    cancel: &CancelToken,
+    commit: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> Result<ExportOutcome, EncodeError> {
     check_cancelled(cancel)?;
     let encoded = encode_to_bytes(image, options, cancel)?;
-    atomic_save(path, cancel, |file| {
+    atomic_save(path, cancel, commit, |file| {
         write_chunks(file, &encoded.bytes, path, cancel)
     })?;
     Ok(encoded.outcome)
@@ -120,6 +136,7 @@ impl Drop for Temporary {
 fn atomic_save(
     target: &Path,
     cancel: &CancelToken,
+    commit: impl FnOnce(&Path, &Path) -> io::Result<()>,
     write: impl FnOnce(&mut File) -> Result<(), EncodeError>,
 ) -> Result<(), EncodeError> {
     check_cancelled(cancel)?;
@@ -136,7 +153,7 @@ fn atomic_save(
         check_cancelled(cancel)?;
         check_target(target)?;
         check_cancelled(cancel)?;
-        fs::rename(&temp.path, target).map_err(|err| io_error(target, err))
+        commit(&temp.path, target).map_err(|err| io_error(target, err))
     })();
     match result {
         Ok(()) => temp.armed = false,

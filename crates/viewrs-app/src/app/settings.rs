@@ -286,6 +286,43 @@ impl Viewrs {
         ctx.set_theme(theme);
     }
 
+    fn can_change_icc(&self) -> bool {
+        !self.busy()
+            && !self.viewer.loading()
+            && self.pending.is_none()
+            && self.snapshot_action.is_none()
+            && self.export.is_none()
+            && !self.annotation.editing()
+            && !self.color.open
+            && !self.pixel.modal()
+    }
+
+    pub(super) fn sync_icc(&mut self, ctx: &egui::Context) {
+        let options = viewrs_codec::DecodeOptions {
+            icc_enabled: self.config.icc_enabled,
+        };
+        if self.viewer.options == options || !self.can_change_icc() {
+            return;
+        }
+        self.viewer.options = options;
+        self.viewer.decode_pool.set_decode_options(options);
+        self.filmstrip.set_decode_options(options);
+        self.viewer.cancel_pending();
+        if self.compare.is_some() {
+            self.exit_compare(ctx);
+        } else if let Some(id) = self.viewer.tabs.active() {
+            if self.session().is_some_and(super::EditSession::has_edits) {
+                self.viewer.preload();
+            } else {
+                if let Some(image) = self.viewer.current_image.take() {
+                    self.park(id, image);
+                }
+                self.load_active(ctx);
+            }
+        }
+        ctx.request_repaint();
+    }
+
     pub(super) fn settings_dialog(&mut self, ctx: &egui::Context) {
         let language = self.language();
         let label = |key| text(language, key);
@@ -372,6 +409,28 @@ impl Viewrs {
                                 .changed();
                         }
                     });
+                    if ui
+                        .add_enabled(
+                            self.can_change_icc(),
+                            egui::Checkbox::new(
+                                &mut self.config.icc_enabled,
+                                label(Key::IccEnabled),
+                            ),
+                        )
+                        .changed()
+                    {
+                        self.sync_icc(ctx);
+                        changed = true;
+                    }
+                    if self.session().is_some_and(super::EditSession::has_edits)
+                        || self
+                            .workspace
+                            .parked
+                            .values()
+                            .any(|tab| tab.edited.is_some())
+                    {
+                        ui.label(label(Key::IccRetained));
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.label(label(Key::InstanceMode));
                         for (mode, key) in [

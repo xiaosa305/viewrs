@@ -6,7 +6,7 @@ use std::{
 
 use eframe::egui::{self, Color32, Rect, TextureHandle, pos2, vec2};
 use viewrs_codec::{
-    CancelToken, DecodeError, DecodeRequestId, ThumbnailPool, ThumbnailSubmitError,
+    CancelToken, DecodeError, DecodeOptions, DecodeRequestId, ThumbnailPool, ThumbnailSubmitError,
 };
 use viewrs_core::{DirectoryIndex, Language};
 
@@ -63,6 +63,7 @@ impl Textures {
 pub(super) struct Filmstrip {
     pub(super) expanded: bool,
     pool: Arc<ThumbnailPool>,
+    options: DecodeOptions,
     replacement: Option<mpsc::Receiver<Result<ThumbnailPool, DecodeError>>>,
     stale: bool,
     generation: Option<u64>,
@@ -85,6 +86,7 @@ impl Filmstrip {
         Ok(Self {
             expanded: false,
             pool: Arc::new(Self::new_pool(ctx)?),
+            options: DecodeOptions::default(),
             replacement: None,
             stale: false,
             generation: None,
@@ -94,6 +96,12 @@ impl Filmstrip {
             failed: HashSet::new(),
             textures: Textures::default(),
         })
+    }
+
+    pub(super) fn set_decode_options(&mut self, options: DecodeOptions) {
+        self.clear();
+        self.options = options;
+        self.pool.set_decode_options(options);
     }
 
     pub(super) fn resetting(&self) -> bool {
@@ -139,6 +147,7 @@ impl Filmstrip {
                 .and_then(Result::ok)
                 .ok_or(Key::ThumbnailFailed)?,
         );
+        self.pool.set_decode_options(self.options);
         self.stale = false;
         Ok(())
     }

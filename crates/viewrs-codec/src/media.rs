@@ -39,6 +39,7 @@ impl From<metadata::LoopCount> for LoopCount {
 
 #[derive(Debug)]
 pub struct DecodedAnimation {
+    pub icc_status: crate::ColorProfileStatus,
     pub frames: Vec<AnimationFrame>,
     pub loop_count: LoopCount,
     pub format: ImageFormat,
@@ -337,6 +338,7 @@ impl AnimationInfo {
             })));
         }
         Ok(DecodedMedia::Animated(DecodedAnimation {
+            icc_status,
             frames,
             loop_count,
             format: self.format,

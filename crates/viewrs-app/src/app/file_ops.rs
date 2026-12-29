@@ -133,7 +133,7 @@ fn file_error(error: io::Error) -> Key {
     }
 }
 
-fn checked_parent(path: &Path) -> Result<&Path, Key> {
+pub(super) fn checked_parent(path: &Path) -> Result<&Path, Key> {
     if !path.is_absolute()
         || !System::allowed_root(path)
         || path.components().any(|part| match part {
@@ -164,7 +164,7 @@ pub(super) struct Stamp {
 }
 
 impl Stamp {
-    fn from_metadata(info: fs::Metadata) -> Result<Self, Key> {
+    pub(super) fn from_metadata(info: fs::Metadata) -> Result<Self, Key> {
         if System::reparse(&info) || !info.is_file() {
             return Err(Key::UnsafePath);
         }

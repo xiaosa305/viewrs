@@ -41,6 +41,23 @@ pub fn apply_image_watermark_with_cancel(
         .output_size(watermark.size())
         .ok_or(EditError::InvalidDimensions)?;
         scaled = resize(watermark, size, ResampleFilter::Bilinear, cancel)?;
+        // A sparse mark can disappear entirely during downsampling.
+        let mut visible = false;
+        for row in scaled.as_bytes().chunks_exact(size.width as usize * 4) {
+            check_cancelled(cancel)?;
+            if row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|pixel| f32::from(pixel[3]) * spec.opacity >= 0.5)
+            {
+                visible = true;
+                break;
+            }
+        }
+        if !visible && spec.opacity > 0.0 {
+            return Err(EditError::InvalidParameter);
+        }
         &scaled
     } else {
         watermark

@@ -21,6 +21,7 @@ pub(super) struct Edited {
     source: Arc<Snapshot>,
     pub work: WorkingDocument,
     exif_removed: bool,
+    icc_enabled: bool,
 }
 
 pub(super) struct Parked {
@@ -95,6 +96,7 @@ impl Viewrs {
                 source: image.session.source,
                 work,
                 exif_removed: image.session.exif_removed,
+                icc_enabled: image.icc_enabled,
             })
         } else {
             None
@@ -253,6 +255,7 @@ impl Viewrs {
         session.exif_removed = edit.exif_removed;
         self.viewer.current_image = Some(LoadedImage {
             path: entry.path.clone(),
+            icc_enabled: edit.icc_enabled,
             session,
             directory: None,
             unfiltered: None,

@@ -141,3 +141,55 @@ fn switching_and_closing_tabs_releases_the_live_grid() {
     }
     assert_eq!(app.viewer.tabs.active(), Some(second));
 }
+
+#[test]
+fn icc_change_drops_grid_work_and_replacement_pool_inherits_the_mode() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let path = album.image("1.pbm");
+    let dir = DirectoryIndex::from_paths([path.clone()], Some(&path));
+    let mut app = crate::app::tests::loaded_media(&ctx, path.clone());
+    let read = |strip: &Filmstrip| {
+        let request = strip
+            .pool
+            .submit(path.clone(), 256, CancelToken::new())
+            .unwrap();
+        loop {
+            let event = strip.pool.recv().unwrap();
+            if event.request_id == request {
+                assert!(event.result.is_ok());
+                return event.from_cache;
+            }
+        }
+    };
+    assert!(!read(&app.filmstrip));
+    app.filmstrip.update_grid(&ctx, &dir, 1, 0..1, 1);
+    let token = app.filmstrip.pending.values().next().unwrap().1.clone();
+    let old = app.session().unwrap().source.media.clone();
+    let texture = app.session().unwrap().texture.id();
+    app.config.icc_enabled = false;
+    app.sync_icc(&ctx);
+    assert!(token.is_cancelled() && app.filmstrip.pending.is_empty());
+    assert!(app.session().is_none() && app.viewer.loading());
+    assert!(ctx.tex_manager().read().meta(texture).is_none());
+    crate::app::tests::settle_workspace(&ctx, &mut app);
+    assert!(!Arc::ptr_eq(&old, &app.session().unwrap().source.media));
+    assert_eq!(
+        app.viewer.current_image.as_ref().unwrap().profile_label(),
+        Key::IccOff
+    );
+
+    assert!(!read(&app.filmstrip));
+    assert!(read(&app.filmstrip));
+    app.filmstrip
+        .pool
+        .set_decode_options(DecodeOptions::default());
+    assert!(read(&app.filmstrip));
+    app.filmstrip.reset_pool(&ctx).unwrap();
+    crate::app::tests::settle_workspace(&ctx, &mut app);
+    assert!(!read(&app.filmstrip));
+    app.filmstrip
+        .pool
+        .set_decode_options(DecodeOptions::default());
+    assert!(!read(&app.filmstrip));
+}

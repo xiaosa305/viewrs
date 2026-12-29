@@ -23,6 +23,66 @@ use std::{
 pub struct System;
 
 impl System {
+    #[allow(unsafe_code)]
+    pub(crate) fn file_identity(file: &fs::File) -> io::Result<super::FileIdentity> {
+        use ::windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{
+                FILE_BASIC_INFO, FILE_ID_INFO, FILE_STANDARD_INFO, FileBasicInfo, FileIdInfo,
+                FileStandardInfo, GetFileInformationByHandleEx,
+            },
+        };
+        use std::os::windows::io::AsRawHandle;
+
+        let handle = HANDLE(file.as_raw_handle());
+        let mut id = FILE_ID_INFO::default();
+        let mut status = FILE_STANDARD_INFO::default();
+        let mut times = FILE_BASIC_INFO::default();
+        // SAFETY: file keeps the borrowed handle alive. Each synchronous call
+        // uses the exact writable structure and byte size for its info class.
+        unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileIdInfo,
+                (&raw mut id).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )?;
+            GetFileInformationByHandleEx(
+                handle,
+                FileStandardInfo,
+                (&raw mut status).cast(),
+                size_of::<FILE_STANDARD_INFO>() as u32,
+            )?;
+            GetFileInformationByHandleEx(
+                handle,
+                FileBasicInfo,
+                (&raw mut times).cast(),
+                size_of::<FILE_BASIC_INFO>() as u32,
+            )?;
+        }
+        if id.FileId.Identifier == [0; 16] || status.DeletePending || status.Directory {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(super::FileIdentity {
+            id: super::FileId(id.VolumeSerialNumber, id.FileId.Identifier),
+            links: status.NumberOfLinks,
+            changed: times.ChangeTime,
+        })
+    }
+
+    pub(crate) fn pin_directory(path: &Path) -> io::Result<fs::File> {
+        use ::windows::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+    }
+
     pub(crate) fn create_staging(path: &Path) -> io::Result<fs::File> {
         use std::os::windows::fs::OpenOptionsExt;
         fs::OpenOptions::new()

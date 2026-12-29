@@ -32,7 +32,7 @@ pub use media::{
     decode_media_bytes_with_options, decode_media_path, decode_media_path_with_options,
 };
 pub use pool::{DecodeEvent, DecodePool, DecodePoolConfig, MediaDecodeEvent};
-pub use save::export_to_path;
+pub use save::{export_to_path, export_to_path_with_commit};
 pub use svg::VectorImage;
 pub use thumbnail::{
     ThumbnailEvent, ThumbnailPool, ThumbnailPoolConfig, ThumbnailSubmitError,

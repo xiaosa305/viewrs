@@ -11,6 +11,14 @@ use super::Platform;
 pub struct System;
 
 impl System {
+    pub(crate) fn file_identity(_file: &std::fs::File) -> io::Result<super::FileIdentity> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(crate) fn pin_directory(_path: &Path) -> io::Result<std::fs::File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
     pub(crate) fn create_staging(_path: &Path) -> io::Result<std::fs::File> {
         Err(io::ErrorKind::Unsupported.into())
     }

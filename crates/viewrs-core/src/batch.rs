@@ -168,6 +168,34 @@ impl BatchJobSpec {
         if !valid_name(file_name) {
             return Err(BatchTargetError::InvalidName);
         }
+        let key = |path: &Path| checked_key(path, source.is_absolute());
+        let keys = |paths: &[PathBuf]| {
+            paths
+                .iter()
+                .map(|path| key(path))
+                .collect::<Result<HashSet<_>, _>>()
+        };
+        let protected = keys(inputs)?;
+        let existing = keys(existing)?;
+        let reserved = keys(reserved)?;
+        self.resolve_target_indexed(source, file_name, &protected, &reserved, |_, candidate| {
+            Ok(existing.contains(candidate))
+        })
+    }
+
+    /// Same conflict rules as resolve_target. For large jobs, reuse validated
+    /// path keys and query the filesystem only for actual candidate names.
+    pub fn resolve_target_indexed(
+        &self,
+        source: &Path,
+        file_name: &str,
+        protected: &HashSet<PathBuf>,
+        reserved: &HashSet<PathBuf>,
+        mut exists: impl FnMut(&Path, &Path) -> Result<bool, BatchTargetError>,
+    ) -> Result<Option<PathBuf>, BatchTargetError> {
+        if !valid_name(file_name) {
+            return Err(BatchTargetError::InvalidName);
+        }
         let parent = source
             .parent()
             .filter(|_| source.file_name().is_some())
@@ -180,16 +208,7 @@ impl BatchJobSpec {
             return Err(BatchTargetError::InvalidPath);
         }
         let key = |path: &Path| checked_key(path, source.is_absolute());
-        let keys = |paths: &[PathBuf]| {
-            paths
-                .iter()
-                .map(|path| key(path))
-                .collect::<Result<HashSet<_>, _>>()
-        };
-        let mut protected = keys(inputs)?;
-        protected.insert(key(source)?);
-        let existing = keys(existing)?;
-        let reserved = keys(reserved)?;
+        let source_key = key(source)?;
         let name = Path::new(file_name);
         let stem = name
             .file_stem()
@@ -200,9 +219,9 @@ impl BatchJobSpec {
         let mut suffix = 0usize;
         loop {
             let candidate = key(&target)?;
-            let input = protected.contains(&candidate);
+            let input = source_key == candidate || protected.contains(&candidate);
             let booked = reserved.contains(&candidate);
-            if !input && !booked && !existing.contains(&candidate) {
+            if !input && !booked && !exists(&target, &candidate)? {
                 return Ok(Some(target));
             }
             match self.conflict {

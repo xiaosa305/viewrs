@@ -381,7 +381,12 @@ impl Viewrs {
                     self.viewer.error = Some(Key::ScanError);
                 }
                 let full = directory_result.unwrap_or_else(|_| {
-                    DirectoryIndex::from_paths([tab.path.clone()], Some(&tab.path))
+                    DirectoryIndex::from_unfiltered_paths(
+                        [tab.path.clone()]
+                            .into_iter()
+                            .filter(|path| super::scan::supported(path)),
+                        Some(&tab.path),
+                    )
                 });
                 update.install(directory, unfiltered, full);
             } else {
@@ -431,7 +436,9 @@ impl IndexUpdate<'_> {
         };
         let parent = current.parent().map(path_key);
         let same_directory = |path: &Path| path.parent().map(path_key) == parent;
-        let added = self.added.filter(|path| same_directory(path));
+        let added = self
+            .added
+            .filter(|path| same_directory(path) && super::scan::supported(path));
         let removed = self
             .removed
             .filter(|path| same_directory(path))
@@ -449,7 +456,7 @@ impl IndexUpdate<'_> {
             })
             .cloned()
             .chain(added.map(PathBuf::from));
-        let full = DirectoryIndex::from_paths(paths, Some(current));
+        let full = DirectoryIndex::from_unfiltered_paths(paths, Some(current));
         self.install(directory, unfiltered, full);
     }
 
@@ -479,6 +486,35 @@ mod tests {
     #[cfg(windows)]
     use crate::app::{InputKey, ViewportCommand, tests::edited_app};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn file_updates_preserve_enabled_optional_extensions() {
+        let current = PathBuf::from("1.png");
+        let mut directory = Some(DirectoryIndex::from_paths(
+            [current.clone()],
+            Some(&current),
+        ));
+        let mut unfiltered = None;
+        for name in ["2.nef", "3.heic", "4.png"] {
+            IndexUpdate {
+                added: Some(Path::new(name)),
+                removed: None,
+                stars: &StarStore::default(),
+            }
+            .apply(&mut directory, &mut unfiltered, &current);
+        }
+        let entries = directory.unwrap();
+        assert_eq!(
+            entries.entries().contains(&PathBuf::from("2.nef")),
+            cfg!(feature = "raw")
+        );
+        assert_eq!(
+            entries.entries().contains(&PathBuf::from("3.heic")),
+            cfg!(feature = "heic")
+        );
+        assert!(entries.entries().contains(&PathBuf::from("4.png")));
+        assert_eq!(entries.current(), Some(current.as_path()));
+    }
 
     fn attach(ctx: &egui::Context, app: &mut Viewrs, config: &Album) {
         app.switch_language();

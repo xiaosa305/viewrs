@@ -50,43 +50,32 @@ pub(super) enum ExportAction {
     Write(ExportRequest),
 }
 
-pub(super) struct ExportDialog {
-    source: PathBuf,
-    path: PathBuf,
+pub(super) struct Encoding {
     format: usize,
     quality: u8,
     black: bool,
     preserve: bool,
-    confirmation: Option<ExportRequest>,
-    focus_cancel: bool,
-    pub animated: bool,
-    pub strip_only: bool,
 }
 
-impl ExportDialog {
-    pub fn new(source: &Path, format: ImageFormat) -> Self {
+impl Encoding {
+    pub(super) fn new(source: ImageFormat) -> Self {
         let format = FORMATS
             .iter()
-            .position(|&(candidate, _, _)| candidate == format)
+            .position(|&(candidate, _, _)| candidate == source)
             .unwrap_or(0);
-        let mut name = source.file_stem().unwrap_or_default().to_owned();
-        name.push("-edited.");
-        name.push(FORMATS[format].1);
         Self {
-            source: source.to_owned(),
-            path: source.with_file_name(name),
             format,
             quality: 90,
             black: false,
             preserve: false,
-            confirmation: None,
-            focus_cancel: false,
-            animated: false,
-            strip_only: false,
         }
     }
 
-    fn options(&self) -> ExportOptions {
+    pub(super) fn extension(&self) -> &'static str {
+        FORMATS[self.format].1
+    }
+
+    pub(super) fn options(&self, strip_only: bool) -> ExportOptions {
         let format = match FORMATS[self.format].0 {
             ImageFormat::Jpeg => ExportFormat::Jpeg {
                 quality: self.quality,
@@ -101,7 +90,7 @@ impl ExportDialog {
         let flatten = self.black && matches!(format, ExportFormat::Jpeg { .. } | ExportFormat::Bmp);
         ExportOptions {
             format,
-            exif_policy: if self.preserve && !self.strip_only {
+            exif_policy: if self.preserve && !strip_only {
                 ExifPolicy::PreserveNormalized
             } else {
                 ExifPolicy::Strip
@@ -111,15 +100,84 @@ impl ExportDialog {
         }
     }
 
-    fn select_format(&mut self, index: usize) {
-        self.format = index;
-        self.path.set_extension(FORMATS[index].1);
+    pub(super) fn controls(
+        &mut self,
+        ui: &mut egui::Ui,
+        lang: Language,
+        animated: bool,
+        strip_only: bool,
+    ) -> bool {
+        let label = |key| text(lang, key);
+        let previous = self.format;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(label(Key::ExportFormat));
+            for (i, &(_, _, key)) in FORMATS.iter().enumerate() {
+                ui.selectable_value(&mut self.format, i, label(key));
+            }
+        });
+        let format = FORMATS[self.format].0;
+        if format == ImageFormat::Jpeg {
+            ui.add(egui::Slider::new(&mut self.quality, 1..=100).text(label(Key::Quality)));
+        }
+        if matches!(format, ImageFormat::Bmp | ImageFormat::Jpeg) {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(label(Key::Flatten));
+                ui.selectable_value(&mut self.black, false, label(Key::White));
+                ui.selectable_value(&mut self.black, true, label(Key::Black));
+            });
+        }
+        if animated {
+            ui.label(label(Key::CurrentFrameOnly));
+        }
+        if strip_only {
+            ui.label(label(Key::ExportNoExif));
+        } else {
+            ui.checkbox(&mut self.preserve, label(Key::PreserveExif));
+        }
+
+        previous != self.format
+    }
+}
+
+pub(super) struct ExportDialog {
+    source: PathBuf,
+    path: PathBuf,
+    encoding: Encoding,
+    confirmation: Option<ExportRequest>,
+    focus_cancel: bool,
+    pub animated: bool,
+    pub strip_only: bool,
+}
+
+impl ExportDialog {
+    pub fn new(source: &Path, format: ImageFormat) -> Self {
+        let encoding = Encoding::new(format);
+        let mut name = source.file_stem().unwrap_or_default().to_owned();
+        name.push("-edited.");
+        name.push(encoding.extension());
+        Self {
+            source: source.to_owned(),
+            path: source.with_file_name(name),
+            encoding,
+            confirmation: None,
+            focus_cancel: false,
+            animated: false,
+            strip_only: false,
+        }
+    }
+
+    fn options(&self) -> ExportOptions {
+        self.encoding.options(self.strip_only)
+    }
+
+    fn sync_extension(&mut self) {
+        self.path.set_extension(self.encoding.extension());
     }
 
     pub fn picked(&mut self, path: Option<PathBuf>) {
         if let Some(mut path) = path {
             if path.extension().is_none() {
-                path.set_extension(FORMATS[self.format].1);
+                path.set_extension(self.encoding.extension());
             }
             self.path = path;
         }
@@ -179,37 +237,13 @@ impl ExportDialog {
             egui::ScrollArea::vertical()
                 .max_height((ctx.content_rect().height() - 104.0).max(72.0))
                 .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(label(Key::ExportFormat));
-                        for (i, &(_, _, key)) in FORMATS.iter().enumerate() {
-                            if ui.selectable_label(self.format == i, label(key)).clicked()
-                                && i != self.format
-                            {
-                                self.select_format(i);
-                            }
-                        }
-                    });
-                    let (format, extension, _) = FORMATS[self.format];
-                    if format == ImageFormat::Jpeg {
-                        ui.add(
-                            egui::Slider::new(&mut self.quality, 1..=100).text(label(Key::Quality)),
-                        );
+                    if self
+                        .encoding
+                        .controls(ui, lang, self.animated, self.strip_only)
+                    {
+                        self.sync_extension();
                     }
-                    if matches!(format, ImageFormat::Bmp | ImageFormat::Jpeg) {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(label(Key::Flatten));
-                            ui.selectable_value(&mut self.black, false, label(Key::White));
-                            ui.selectable_value(&mut self.black, true, label(Key::Black));
-                        });
-                    }
-                    if self.animated {
-                        ui.label(label(Key::CurrentFrameOnly));
-                    }
-                    if self.strip_only {
-                        ui.label(label(Key::ExportNoExif));
-                    } else {
-                        ui.checkbox(&mut self.preserve, label(Key::PreserveExif));
-                    }
+                    let (format, extension, _) = FORMATS[self.encoding.format];
                     let name = ui.label(label(Key::Destination));
                     let mut path = self.path.to_string_lossy().into_owned();
                     if ui
@@ -248,7 +282,7 @@ impl ExportDialog {
                     });
                 });
             ui.horizontal(|ui| {
-                let valid = matches_format(&self.path, FORMATS[self.format].0);
+                let valid = matches_format(&self.path, FORMATS[self.encoding.format].0);
                 if ui
                     .add_enabled(valid, egui::Button::new(label(Key::Export)))
                     .clicked()
