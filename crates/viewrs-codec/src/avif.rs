@@ -12,6 +12,7 @@ use crate::{
 pub(crate) fn decode(
     bytes: &[u8],
     limits: &DecodeLimits,
+    options: crate::DecodeOptions,
     cancel: &CancelToken,
 ) -> Result<DecodedImage, DecodeError> {
     check_cancelled(cancel)?;
@@ -40,26 +41,23 @@ pub(crate) fn decode(
     .map_err(|_| DecodeError::LimitExceeded)?;
     let decoded = decode_frame_bytes_strict_with_limits(bytes, &bounds).map_err(avif_error)?;
     check_cancelled(cancel)?;
-    let (frame, info) = decoded.into_parts();
+    let (mut frame, info) = decoded.into_parts();
     let width = u32::try_from(frame.width).map_err(|_| DecodeError::LimitExceeded)?;
     let height = u32::try_from(frame.height).map_err(|_| DecodeError::LimitExceeded)?;
-    // 带 ICC 的转换先生成 RGBA16，再降为 RGBA8。
-    let stride = if frame
-        .color_information
-        .as_ref()
-        .and_then(|color| color.icc_profile())
-        .is_some()
-    {
-        8
-    } else {
-        4
-    };
+    // to_rgba8 applies an embedded profile itself unless it is detached first.
+    let color = frame.color_information.take();
+    let profile = info
+        .color_information()
+        .icc_profile
+        .as_deref()
+        .or_else(|| color.as_ref().and_then(|info| info.icc_profile()));
+    let gray = frame.color_config.monochrome;
     if width > limits.max_width
         || height > limits.max_height
         || frame
             .width
             .checked_mul(frame.height)
-            .is_none_or(|pixels| pixels > budget / stride)
+            .is_none_or(|pixels| pixels > budget / 4)
     {
         return Err(DecodeError::LimitExceeded);
     }
@@ -71,7 +69,7 @@ pub(crate) fn decode(
     check_cancelled(cancel)?;
     let rgba = frame.to_rgba8().map_err(avif_error)?;
     drop(frame);
-    drop(info);
+
     check_cancelled(cancel)?;
     let pixels =
         RgbaImage::from_raw(width, height, rgba.rgba).ok_or(DecodeError::InvalidDimensions)?;
@@ -82,9 +80,12 @@ pub(crate) fn decode(
         width: image.width(),
         height: image.height(),
     };
+    let mut buffer = RgbaBuffer::new(size, image.into_rgba8().into_raw())
+        .map_err(|_| DecodeError::InvalidDimensions)?;
+    let transform = crate::icc::ProfileTransform::new(profile, gray, options, limits);
     Ok(DecodedImage {
-        buffer: RgbaBuffer::new(size, image.into_rgba8().into_raw())
-            .map_err(|_| DecodeError::InvalidDimensions)?,
+        icc_status: transform.apply(&mut buffer, cancel)?,
+        buffer,
         format: ImageFormat::Avif,
         orientation: orientation.into(),
         raw_exif: exif.map(<[u8]>::to_vec),

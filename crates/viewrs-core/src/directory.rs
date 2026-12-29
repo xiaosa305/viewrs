@@ -14,6 +14,22 @@ pub fn is_supported_image_extension(extension: &str) -> bool {
     .any(|candidate| extension.eq_ignore_ascii_case(candidate))
 }
 
+pub fn is_heic_extension(extension: &str) -> bool {
+    ["heic", "heif", "hif"]
+        .iter()
+        .any(|ext| extension.eq_ignore_ascii_case(ext))
+}
+
+pub fn is_raw_extension(extension: &str) -> bool {
+    [
+        "dng", "cr2", "cr3", "nef", "nrw", "arw", "orf", "raf", "rw2", "pef", "srw", "3fr", "iiq",
+        "mos", "erf", "kdc", "mrw", "dcr", "crw", "rwl", "mef", "ori", "fff", "x3f", "ari", "crm",
+        "dcs", "qtk",
+    ]
+    .iter()
+    .any(|ext| extension.eq_ignore_ascii_case(ext))
+}
+
 pub fn is_supported_image_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -60,6 +76,24 @@ impl DirectoryIndex {
             None => (!index.is_empty()).then_some(0),
         };
         index
+    }
+
+    pub fn filtered(&self, mut include: impl FnMut(&Path) -> bool) -> Self {
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|path| include(path))
+            .cloned()
+            .collect();
+        let current = self
+            .current()
+            .and_then(|path| entries.iter().position(|entry| entry == path))
+            .or_else(|| (!entries.is_empty()).then_some(0));
+        Self { entries, current }
+    }
+
+    pub fn starred(&self, stars: &crate::StarStore) -> Self {
+        self.filtered(|path| stars.is_starred(path))
     }
 
     pub fn len(&self) -> usize {
@@ -167,7 +201,7 @@ fn component_key(component: std::path::Component<'_>) -> Vec<u8> {
 }
 
 #[cfg(windows)]
-fn single_mapping(original: char, mut mapped: impl Iterator<Item = char>) -> char {
+pub(crate) fn single_mapping(original: char, mut mapped: impl Iterator<Item = char>) -> char {
     match (mapped.next(), mapped.next()) {
         (Some(single), None) => single,
         _ => original,

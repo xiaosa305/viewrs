@@ -8,7 +8,8 @@ use image::{DynamicImage, ImageDecoder, ImageError, ImageReader, Limits, metadat
 use viewrs_core::{ImageSize, RgbaBuffer};
 
 use crate::{
-    CancelToken, DecodeError, DecodeLimits, DecodedImage, ImageFormat, cancel::check_cancelled,
+    CancelToken, DecodeError, DecodeLimits, DecodeOptions, DecodedImage, ImageFormat,
+    cancel::check_cancelled,
 };
 
 pub fn decode_path(
@@ -16,8 +17,17 @@ pub fn decode_path(
     limits: &DecodeLimits,
     cancel: &CancelToken,
 ) -> Result<DecodedImage, DecodeError> {
+    decode_path_with_options(path, limits, DecodeOptions::default(), cancel)
+}
+
+pub fn decode_path_with_options(
+    path: &Path,
+    limits: &DecodeLimits,
+    options: DecodeOptions,
+    cancel: &CancelToken,
+) -> Result<DecodedImage, DecodeError> {
     let (bytes, hint) = read_input(path, limits, cancel)?;
-    decode_bytes(&bytes, hint, limits, cancel)
+    decode_bytes_with_options(&bytes, hint, limits, options, cancel)
 }
 
 pub(crate) fn read_input(
@@ -51,10 +61,36 @@ pub fn decode_bytes(
     limits: &DecodeLimits,
     cancel: &CancelToken,
 ) -> Result<DecodedImage, DecodeError> {
+    decode_bytes_with_options(bytes, hint_format, limits, DecodeOptions::default(), cancel)
+}
+
+pub fn decode_bytes_with_options(
+    bytes: &[u8],
+    hint_format: Option<ImageFormat>,
+    limits: &DecodeLimits,
+    options: DecodeOptions,
+    cancel: &CancelToken,
+) -> Result<DecodedImage, DecodeError> {
     let format = detect_format(bytes, hint_format, limits, cancel)?;
     let native = match format {
-        ImageFormat::Avif => return guarded_decode(|| crate::avif::decode(bytes, limits, cancel)),
-        ImageFormat::Jxl => return guarded_decode(|| crate::jxl::decode(bytes, limits, cancel)),
+        ImageFormat::Heic => {
+            #[cfg(feature = "heic")]
+            return guarded_decode(|| crate::heic::decode(bytes, limits, options, cancel));
+            #[cfg(not(feature = "heic"))]
+            return Err(DecodeError::FeatureDisabled(format));
+        }
+        ImageFormat::Raw => {
+            #[cfg(feature = "raw")]
+            return guarded_decode(|| crate::raw::decode(bytes, limits, cancel));
+            #[cfg(not(feature = "raw"))]
+            return Err(DecodeError::FeatureDisabled(format));
+        }
+        ImageFormat::Avif => {
+            return guarded_decode(|| crate::avif::decode(bytes, limits, options, cancel));
+        }
+        ImageFormat::Jxl => {
+            return guarded_decode(|| crate::jxl::decode(bytes, limits, options, cancel));
+        }
         ImageFormat::Svg => return crate::svg::decode(bytes, limits, cancel),
         _ => format.format().ok_or(DecodeError::UnsupportedFormat)?,
     };
@@ -74,6 +110,8 @@ pub fn decode_bytes(
         return Err(DecodeError::LimitExceeded);
     }
     // 与方向读取保持一致，元数据不可读时仍尝试解码像素。
+    let transform = crate::icc::ProfileTransform::read(&mut decoder, options, limits);
+    check_cancelled(cancel)?;
     let raw_exif = decoder.exif_metadata().unwrap_or(None);
     check_cancelled(cancel)?;
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
@@ -92,9 +130,11 @@ pub fn decode_bytes(
     if u64::from(size.width) * u64::from(size.height) != pixels {
         return Err(DecodeError::InvalidDimensions);
     }
+    let mut buffer =
+        RgbaBuffer::new(size, rgba.into_raw()).map_err(|_| DecodeError::InvalidDimensions)?;
     Ok(DecodedImage {
-        buffer: RgbaBuffer::new(size, rgba.into_raw())
-            .map_err(|_| DecodeError::InvalidDimensions)?,
+        icc_status: transform.apply(&mut buffer, cancel)?,
+        buffer,
         format,
         orientation: orientation.into(),
         raw_exif,
@@ -111,8 +151,8 @@ pub(crate) fn detect_format(
     if bytes.len() as u64 > limits.max_alloc_bytes {
         return Err(DecodeError::LimitExceeded);
     }
-    if matches!(bytes.get(4..12), Some(b"ftypavif" | b"ftypavis")) {
-        return Ok(ImageFormat::Avif);
+    if let Some(format) = heif_brand(bytes) {
+        return Ok(format);
     }
     if bytes.starts_with(b"\xff\x0a") || bytes.starts_with(b"\0\0\0\x0cJXL ") {
         return Ok(ImageFormat::Jxl);
@@ -130,10 +170,38 @@ pub(crate) fn detect_format(
         .with_guessed_format()
         .map_err(|source| DecodeError::Io { path: None, source })?;
     match reader.format() {
+        // A TIFF header also identifies many camera RAW containers.
+        Some(image::ImageFormat::Tiff) if hint_format == Some(ImageFormat::Raw) => {
+            Some(ImageFormat::Raw)
+        }
         Some(guessed) => ImageFormat::from_format(guessed),
         None => hint_format,
     }
     .ok_or(DecodeError::UnsupportedFormat)
+}
+
+fn heif_brand(bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.get(4..8)? != b"ftyp" {
+        return None;
+    }
+    let length = u32::from_be_bytes(bytes[..4].try_into().ok()?) as usize;
+    let major = bytes.get(8..12)?;
+    if major == b"crx " {
+        return None;
+    }
+    let compatible = bytes.get(16..length).unwrap_or_default();
+    let mut heic = false;
+    for brand in
+        std::iter::once(major).chain(compatible.as_chunks::<4>().0.iter().map(|b| b.as_slice()))
+    {
+        match brand {
+            b"avif" | b"avis" => return Some(ImageFormat::Avif),
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs"
+            | b"mif1" | b"msf1" => heic = true,
+            _ => {}
+        }
+    }
+    heic.then_some(ImageFormat::Heic)
 }
 
 pub(crate) fn image_limits(limits: &DecodeLimits) -> Limits {

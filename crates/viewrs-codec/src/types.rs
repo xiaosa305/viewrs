@@ -18,10 +18,18 @@ pub enum ImageFormat {
     Svg,
     Avif,
     Jxl,
+    Heic,
+    Raw,
 }
 
 impl ImageFormat {
     pub fn from_extension(extension: &str) -> Option<Self> {
+        if viewrs_core::is_heic_extension(extension) {
+            return Some(Self::Heic);
+        }
+        if viewrs_core::is_raw_extension(extension) {
+            return Some(Self::Raw);
+        }
         if !viewrs_core::is_supported_image_extension(extension) {
             return None;
         }
@@ -63,7 +71,7 @@ impl ImageFormat {
             Self::Qoi => Format::Qoi,
             Self::Gif => Format::Gif,
             Self::WebP => Format::WebP,
-            Self::Avif | Self::Svg | Self::Jxl => return None,
+            Self::Avif | Self::Svg | Self::Jxl | Self::Heic | Self::Raw => return None,
         })
     }
 }
@@ -123,6 +131,7 @@ impl From<ExifOrientation> for Orientation {
 /// 原始方向保留在 orientation 中，尺寸和紧密排列的 RGBA8 像素均已修正。
 #[derive(Debug)]
 pub struct DecodedImage {
+    pub(crate) icc_status: crate::ColorProfileStatus,
     pub(crate) buffer: RgbaBuffer,
     pub(crate) format: ImageFormat,
     pub(crate) orientation: ExifOrientation,
@@ -130,6 +139,9 @@ pub struct DecodedImage {
 }
 
 impl DecodedImage {
+    pub fn icc_status(&self) -> crate::ColorProfileStatus {
+        self.icc_status
+    }
     pub fn size(&self) -> ImageSize {
         self.buffer.size()
     }
@@ -159,6 +171,17 @@ impl DecodedImage {
     }
     pub fn byte_size(&self) -> usize {
         self.buffer.byte_size()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct DecodeOptions {
+    pub icc_enabled: bool,
+}
+
+impl Default for DecodeOptions {
+    fn default() -> Self {
+        Self { icc_enabled: true }
     }
 }
 
@@ -193,6 +216,7 @@ pub enum DecodeError {
         source: io::Error,
     },
     UnsupportedFormat,
+    FeatureDisabled(ImageFormat),
     InvalidDimensions,
     LimitExceeded,
     DecodeFailed(String),
@@ -208,6 +232,7 @@ impl fmt::Display for DecodeError {
                 source,
             } => write!(f, "{}: {source}", path.display()),
             Self::Io { path: None, source } => source.fmt(f),
+            Self::FeatureDisabled(format) => write!(f, "decoder disabled for {format:?}"),
             Self::UnsupportedFormat => f.write_str("unsupported image format"),
             Self::InvalidDimensions => f.write_str("invalid image dimensions"),
             Self::LimitExceeded => f.write_str("image exceeds decode limits"),

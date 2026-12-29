@@ -4,6 +4,7 @@ mod command;
 mod geometry;
 mod model;
 mod raster;
+mod watermark;
 
 use std::fmt;
 use viewrs_core::CancelToken;
@@ -15,6 +16,8 @@ pub use geometry::{
 };
 pub use model::{Annotation, AnnotationDocument, AnnotationId, AnnotationKind, AnnotationStyle};
 pub use raster::{PositionedGlyph, RasterFontRef, composite_annotations, layout_annotation_text};
+
+pub use watermark::rasterize_text_watermark_with_cancel;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AnnotateError {

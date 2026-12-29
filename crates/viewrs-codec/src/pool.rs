@@ -8,8 +8,9 @@ use std::{
 };
 
 use crate::{
-    CacheStats, CancelToken, DecodeError, DecodeLimits, DecodeRequestId, DecodedImage,
-    DecodedMedia, FileStamp, ImageCache, cancel::check_cancelled, decode_media_path, decode_path,
+    CacheStats, CancelToken, DecodeError, DecodeLimits, DecodeOptions, DecodeRequestId,
+    DecodedImage, DecodedMedia, FileStamp, ImageCache, cancel::check_cancelled,
+    decode_media_path_with_options, decode_path_with_options,
 };
 
 pub struct DecodePoolConfig {
@@ -99,6 +100,7 @@ enum Kind {
 }
 
 struct Job {
+    options: DecodeOptions,
     kind: Kind,
     request_id: DecodeRequestId,
     path: PathBuf,
@@ -106,6 +108,7 @@ struct Job {
 }
 
 struct State {
+    options: DecodeOptions,
     last_id: u64,
     active: Option<(DecodeRequestId, CancelToken)>,
     pending: VecDeque<Job>,
@@ -140,6 +143,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl DecodePool {
     pub fn new(config: DecodePoolConfig) -> Result<Self, DecodeError> {
         let state = State {
+            options: DecodeOptions::default(),
             last_id: 0,
             active: None,
             pending: VecDeque::new(),
@@ -228,7 +232,9 @@ impl DecodePool {
             shared.post_error(kind, request_id, path, DecodeError::PoolShutDown);
             notify = true;
         } else {
+            let options = state.options;
             state.pending.push_back(Job {
+                options,
                 kind,
                 request_id,
                 path,
@@ -283,6 +289,11 @@ impl DecodePool {
             }
         }
         None
+    }
+
+    /// 仅影响后续提交的任务。已提交的任务仍按原选项解码和缓存。
+    pub fn set_decode_options(&self, options: DecodeOptions) {
+        lock(&self.shared.state).options = options;
     }
 
     pub fn cache_stats(&self) -> CacheStats {
@@ -440,6 +451,7 @@ impl Shared {
         while let Some(job) = self.take_job() {
             let result = self.decode(&job);
             let Job {
+                options,
                 kind,
                 request_id,
                 path,
@@ -457,7 +469,12 @@ impl Shared {
                 }) => match output {
                     Output::Image(image) => {
                         if !from_cache && stamp.is_some() {
-                            state.cache.insert(path.clone(), stamp, image.clone());
+                            state.cache.insert_with_options(
+                                path.clone(),
+                                stamp,
+                                image.clone(),
+                                options,
+                            );
                         }
                         self.post(DecodeEvent::Ready {
                             request_id,
@@ -468,7 +485,12 @@ impl Shared {
                     }
                     Output::Media(media) => {
                         if !from_cache && stamp.is_some() {
-                            state.cache.insert_media(path.clone(), stamp, media.clone());
+                            state.cache.insert_media_with_options(
+                                path.clone(),
+                                stamp,
+                                media.clone(),
+                                options,
+                            );
                         }
                         self.post_media(MediaDecodeEvent::Ready {
                             request_id,
@@ -492,8 +514,12 @@ impl Shared {
         let cached = {
             let cache = &mut lock(&self.state).cache;
             match job.kind {
-                Kind::Image => cache.get(&job.path, stamp).map(Output::Image),
-                Kind::Media => cache.get_media(&job.path, stamp).map(Output::Media),
+                Kind::Image => cache
+                    .get_with_options(&job.path, stamp, job.options)
+                    .map(Output::Image),
+                Kind::Media => cache
+                    .get_media_with_options(&job.path, stamp, job.options)
+                    .map(Output::Media),
             }
         };
         if let Some(output) = cached {
@@ -505,10 +531,12 @@ impl Shared {
         }
         let limits = &self.config.limits;
         let output = crate::decode::guarded_decode(|| match job.kind {
-            Kind::Image => decode_path(&job.path, limits, &job.cancel)
+            Kind::Image => decode_path_with_options(&job.path, limits, job.options, &job.cancel)
                 .map(|image| Output::Image(Arc::new(image))),
-            Kind::Media => decode_media_path(&job.path, limits, &job.cancel)
-                .map(|media| Output::Media(Arc::new(media))),
+            Kind::Media => {
+                decode_media_path_with_options(&job.path, limits, job.options, &job.cancel)
+                    .map(|media| Output::Media(Arc::new(media)))
+            }
         })?;
         #[cfg(test)]
         {

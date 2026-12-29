@@ -323,3 +323,78 @@ fn media_shutdown_wakes_receiver_and_routes_rejections() {
     assert!(pool.recv_media().is_none());
     assert!(pool.recv().is_none());
 }
+
+#[test]
+fn running_and_pending_images_keep_their_icc_mode() {
+    let file = Sample::new("png", &crate::icc::tests::icc_png());
+    for first in [true, false] {
+        let pool = DecodePool::new(config()).unwrap();
+        let (entered, release) = pause_after_decode(&pool);
+        pool.set_decode_options(DecodeOptions { icc_enabled: first });
+        pool.submit(file.0.clone(), CancelToken::new());
+        entered.recv_timeout(WAIT).unwrap();
+        pool.submit(file.0.clone(), CancelToken::new());
+        pool.set_decode_options(DecodeOptions {
+            icc_enabled: !first,
+        });
+        pool.submit(file.0.clone(), CancelToken::new());
+        *lock(&pool.shared.after_decode) = None;
+        release.send(()).unwrap();
+
+        let receive = |enabled: bool, hit: bool| {
+            let Some(DecodeEvent::Ready {
+                image, from_cache, ..
+            }) = pool.recv()
+            else {
+                panic!("expected a decoded image");
+            };
+            assert_eq!(from_cache, hit);
+            assert_eq!(
+                image.icc_status() == crate::ColorProfileStatus::ConvertedToSrgb,
+                enabled
+            );
+            assert_eq!(image.rgba8() == [180, 90, 60, 127], !enabled);
+        };
+        receive(first, false);
+        receive(first, true);
+        receive(!first, false);
+        pool.set_decode_options(DecodeOptions { icc_enabled: first });
+        pool.request_current(file.0.clone());
+        receive(first, true);
+        assert_eq!(pool.cache_stats().current_bytes, 8);
+    }
+}
+
+#[test]
+fn media_and_static_cache_entries_share_the_budget_across_icc_modes() {
+    let file = Sample::new("png", &crate::icc::tests::icc_png());
+    let pool = DecodePool::new(config()).unwrap();
+    for (icc_enabled, hit) in [(false, false), (true, false), (false, true), (true, true)] {
+        pool.set_decode_options(DecodeOptions { icc_enabled });
+        pool.request_current_media(file.0.clone());
+        let Some(MediaDecodeEvent::Ready {
+            media, from_cache, ..
+        }) = pool.recv_media()
+        else {
+            panic!("expected decoded media");
+        };
+        let DecodedMedia::Static(image) = media.as_ref() else {
+            panic!("expected static PNG");
+        };
+        assert_eq!(from_cache, hit);
+        assert_eq!(image.rgba8() == [180, 90, 60, 127], !icc_enabled);
+    }
+    pool.set_cache_max_bytes(4);
+    let stamp = file_stamp(&file.0);
+    let cache = &mut lock(&pool.shared.state).cache;
+    assert_eq!(cache.stats().current_bytes, 4);
+    assert!(
+        cache
+            .get_with_options(&file.0, stamp, DecodeOptions { icc_enabled: false })
+            .is_none()
+    );
+    assert_eq!(
+        cache.get(&file.0, stamp).unwrap().icc_status(),
+        crate::ColorProfileStatus::ConvertedToSrgb
+    );
+}

@@ -128,13 +128,7 @@ impl Persistence {
             self.shared.publish(None, true);
             return;
         }
-        state.pending = Some(AppConfig {
-            language: config.language,
-            theme: config.theme,
-            instance_mode: config.instance_mode,
-            check_updates_on_startup: config.check_updates_on_startup,
-            input: config.input.clone(),
-        });
+        state.pending = Some(config.clone());
         self.shared.changed.notify_one();
     }
 }
