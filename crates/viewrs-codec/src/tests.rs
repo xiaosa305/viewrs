@@ -685,3 +685,70 @@ fn decode_pool_loads_and_caches_svg_avif_and_jxl_by_content() {
     }
     pool.shutdown();
 }
+
+#[test]
+fn optional_formats_do_not_expand_default_directory_support() {
+    for (ext, format) in [
+        ("heic", ImageFormat::Heic),
+        ("HeIf", ImageFormat::Heic),
+        ("HIF", ImageFormat::Heic),
+        ("dng", ImageFormat::Raw),
+        ("Cr2", ImageFormat::Raw),
+        ("cr3", ImageFormat::Raw),
+        ("NEF", ImageFormat::Raw),
+        ("arw", ImageFormat::Raw),
+        ("orf", ImageFormat::Raw),
+        ("raf", ImageFormat::Raw),
+        ("rw2", ImageFormat::Raw),
+    ] {
+        assert_eq!(ImageFormat::from_extension(ext), Some(format));
+        assert!(!viewrs_core::is_supported_image_extension(ext));
+    }
+}
+
+#[cfg(not(feature = "heic"))]
+#[test]
+fn heif_brands_are_gated_without_masking_avif() {
+    let limits = DecodeLimits::default();
+    let cancel = CancelToken::new();
+    for major in ["heic", "heix", "mif1", "msf1", "hevc", "hevx"] {
+        let bytes = format!("\0\0\0\u{10}ftyp{major}0000");
+        assert!(matches!(
+            decode_media_bytes(bytes.as_bytes(), None, &limits, &cancel),
+            Err(DecodeError::FeatureDisabled(ImageFormat::Heic))
+        ));
+    }
+    for bytes in [b"\0\0\0\x14ftypavif0000mif1", b"\0\0\0\x14ftypmif10000avif"] {
+        assert_eq!(
+            crate::decode::detect_format(bytes, None, &limits, &cancel).unwrap(),
+            ImageFormat::Avif
+        );
+    }
+}
+
+#[cfg(not(feature = "raw"))]
+#[test]
+fn camera_tiff_aliases_are_gated_while_real_tiffs_decode() {
+    let bytes = encode(solid([10, 20, 30, 255]).into(), Format::Tiff);
+    let limits = DecodeLimits::default();
+    let cancel = CancelToken::new();
+    for ext in ["dng", "CR2", "nef", "arw", "cr3", "raf", "orf", "rw2"] {
+        let sample = Sample::new(ext, &bytes);
+        assert!(matches!(
+            decode_path(&sample.0, &limits, &cancel),
+            Err(DecodeError::FeatureDisabled(ImageFormat::Raw))
+        ));
+    }
+    let cr3 = Sample::new("cr3", b"\0\0\0\x14ftypcrx 0000mif1");
+    assert!(matches!(
+        decode_path(&cr3.0, &limits, &cancel),
+        Err(DecodeError::FeatureDisabled(ImageFormat::Raw))
+    ));
+    for ext in ["tif", "tiff"] {
+        let sample = Sample::new(ext, &bytes);
+        assert_eq!(
+            decode_path(&sample.0, &limits, &cancel).unwrap().format(),
+            ImageFormat::Tiff
+        );
+    }
+}

@@ -32,6 +32,9 @@ ab_glyph = { version = "0.2.29", default-features = false, features = ["std"] }
 avif-rust = { version = "=0.3.0", default-features = false }
 brotli-decompressor = { version = "5", default-features = false, features = ["std"] }
 jxl-oxide = { version = "=0.12.6", default-features = false }
+# Review LGPL-2.1 obligations for rawler and LGPL distribution terms for system libheif before packaging.
+rawler = { version = "=0.8.0", default-features = false }
+libheif-rs = { version = "=3.1.0", default-features = false, features = ["v1_19"] }
 moxcms = { version = "=0.8.2", default-features = false }
 kamadak-exif = { version = "=0.6.2", default-features = false }
 resvg = { version = "=0.45.1", default-features = false }

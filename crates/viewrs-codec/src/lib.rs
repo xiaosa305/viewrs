@@ -6,10 +6,14 @@ mod cancel;
 mod decode;
 mod encode;
 mod exif_info;
+#[cfg(feature = "heic")]
+mod heic;
 mod icc;
 mod jxl;
 mod media;
 mod pool;
+#[cfg(feature = "raw")]
+mod raw;
 mod save;
 mod svg;
 mod thumbnail;

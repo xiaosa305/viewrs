@@ -14,6 +14,22 @@ pub fn is_supported_image_extension(extension: &str) -> bool {
     .any(|candidate| extension.eq_ignore_ascii_case(candidate))
 }
 
+pub fn is_heic_extension(extension: &str) -> bool {
+    ["heic", "heif", "hif"]
+        .iter()
+        .any(|ext| extension.eq_ignore_ascii_case(ext))
+}
+
+pub fn is_raw_extension(extension: &str) -> bool {
+    [
+        "dng", "cr2", "cr3", "nef", "nrw", "arw", "orf", "raf", "rw2", "pef", "srw", "3fr", "iiq",
+        "mos", "erf", "kdc", "mrw", "dcr", "crw", "rwl", "mef", "ori", "fff", "x3f", "ari", "crm",
+        "dcs", "qtk",
+    ]
+    .iter()
+    .any(|ext| extension.eq_ignore_ascii_case(ext))
+}
+
 pub fn is_supported_image_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())

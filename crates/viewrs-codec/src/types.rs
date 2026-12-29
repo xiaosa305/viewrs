@@ -18,10 +18,18 @@ pub enum ImageFormat {
     Svg,
     Avif,
     Jxl,
+    Heic,
+    Raw,
 }
 
 impl ImageFormat {
     pub fn from_extension(extension: &str) -> Option<Self> {
+        if viewrs_core::is_heic_extension(extension) {
+            return Some(Self::Heic);
+        }
+        if viewrs_core::is_raw_extension(extension) {
+            return Some(Self::Raw);
+        }
         if !viewrs_core::is_supported_image_extension(extension) {
             return None;
         }
@@ -63,7 +71,7 @@ impl ImageFormat {
             Self::Qoi => Format::Qoi,
             Self::Gif => Format::Gif,
             Self::WebP => Format::WebP,
-            Self::Avif | Self::Svg | Self::Jxl => return None,
+            Self::Avif | Self::Svg | Self::Jxl | Self::Heic | Self::Raw => return None,
         })
     }
 }
@@ -208,6 +216,7 @@ pub enum DecodeError {
         source: io::Error,
     },
     UnsupportedFormat,
+    FeatureDisabled(ImageFormat),
     InvalidDimensions,
     LimitExceeded,
     DecodeFailed(String),
@@ -223,6 +232,7 @@ impl fmt::Display for DecodeError {
                 source,
             } => write!(f, "{}: {source}", path.display()),
             Self::Io { path: None, source } => source.fmt(f),
+            Self::FeatureDisabled(format) => write!(f, "decoder disabled for {format:?}"),
             Self::UnsupportedFormat => f.write_str("unsupported image format"),
             Self::InvalidDimensions => f.write_str("invalid image dimensions"),
             Self::LimitExceeded => f.write_str("image exceeds decode limits"),

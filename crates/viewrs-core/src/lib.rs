@@ -21,7 +21,8 @@ pub use cancel::CancelToken;
 pub use compare::{CompareLayout, CompareSlot, CompareSyncMode};
 pub use config::{AppConfig, ExternalOpenMode, InstanceMode, Language, ThemeMode, config_path};
 pub use directory::{
-    DirectoryIndex, WrapMode, is_supported_image_extension, is_supported_image_path,
+    DirectoryIndex, WrapMode, is_heic_extension, is_raw_extension, is_supported_image_extension,
+    is_supported_image_path,
 };
 pub use history::{
     Command, CommandStack, DEFAULT_MAX_BYTES, DEFAULT_MAX_STEPS, ExecuteOutcome, HistoryLimits,

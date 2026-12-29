@@ -73,6 +73,18 @@ pub fn decode_bytes_with_options(
 ) -> Result<DecodedImage, DecodeError> {
     let format = detect_format(bytes, hint_format, limits, cancel)?;
     let native = match format {
+        ImageFormat::Heic => {
+            #[cfg(feature = "heic")]
+            return guarded_decode(|| crate::heic::decode(bytes, limits, options, cancel));
+            #[cfg(not(feature = "heic"))]
+            return Err(DecodeError::FeatureDisabled(format));
+        }
+        ImageFormat::Raw => {
+            #[cfg(feature = "raw")]
+            return guarded_decode(|| crate::raw::decode(bytes, limits, cancel));
+            #[cfg(not(feature = "raw"))]
+            return Err(DecodeError::FeatureDisabled(format));
+        }
         ImageFormat::Avif => {
             return guarded_decode(|| crate::avif::decode(bytes, limits, options, cancel));
         }
@@ -139,8 +151,8 @@ pub(crate) fn detect_format(
     if bytes.len() as u64 > limits.max_alloc_bytes {
         return Err(DecodeError::LimitExceeded);
     }
-    if matches!(bytes.get(4..12), Some(b"ftypavif" | b"ftypavis")) {
-        return Ok(ImageFormat::Avif);
+    if let Some(format) = heif_brand(bytes) {
+        return Ok(format);
     }
     if bytes.starts_with(b"\xff\x0a") || bytes.starts_with(b"\0\0\0\x0cJXL ") {
         return Ok(ImageFormat::Jxl);
@@ -158,10 +170,38 @@ pub(crate) fn detect_format(
         .with_guessed_format()
         .map_err(|source| DecodeError::Io { path: None, source })?;
     match reader.format() {
+        // A TIFF header also identifies many camera RAW containers.
+        Some(image::ImageFormat::Tiff) if hint_format == Some(ImageFormat::Raw) => {
+            Some(ImageFormat::Raw)
+        }
         Some(guessed) => ImageFormat::from_format(guessed),
         None => hint_format,
     }
     .ok_or(DecodeError::UnsupportedFormat)
+}
+
+fn heif_brand(bytes: &[u8]) -> Option<ImageFormat> {
+    if bytes.get(4..8)? != b"ftyp" {
+        return None;
+    }
+    let length = u32::from_be_bytes(bytes[..4].try_into().ok()?) as usize;
+    let major = bytes.get(8..12)?;
+    if major == b"crx " {
+        return None;
+    }
+    let compatible = bytes.get(16..length).unwrap_or_default();
+    let mut heic = false;
+    for brand in
+        std::iter::once(major).chain(compatible.as_chunks::<4>().0.iter().map(|b| b.as_slice()))
+    {
+        match brand {
+            b"avif" | b"avis" => return Some(ImageFormat::Avif),
+            b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs"
+            | b"mif1" | b"msf1" => heic = true,
+            _ => {}
+        }
+    }
+    heic.then_some(ImageFormat::Heic)
 }
 
 pub(crate) fn image_limits(limits: &DecodeLimits) -> Limits {

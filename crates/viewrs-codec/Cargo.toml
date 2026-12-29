@@ -5,7 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+raw = ["dep:rawler"]
+heic = ["dep:libheif-rs"]
+
 [dependencies]
+rawler = { workspace = true, optional = true }
+libheif-rs = { workspace = true, optional = true }
 avif-rust.workspace = true
 brotli-decompressor.workspace = true
 image.workspace = true
