@@ -1,4 +1,5 @@
 mod text;
+pub(crate) use text::Faces;
 pub use text::{PositionedGlyph, layout_annotation_text};
 
 use std::sync::Arc;

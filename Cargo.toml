@@ -25,6 +25,7 @@ viewrs-edit = { path = "crates/viewrs-edit" }
 viewrs-annotate = { path = "crates/viewrs-annotate" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+epaint_default_fonts = "=0.38.1"
 eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "wgpu", "x11"] }
 tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
 ab_glyph = { version = "0.2.29", default-features = false, features = ["std"] }

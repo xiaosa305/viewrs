@@ -1,3 +1,4 @@
+mod batch;
 mod cancel;
 mod compare;
 mod config;
@@ -12,6 +13,10 @@ mod tabs;
 mod version;
 mod viewport;
 
+pub use batch::{
+    BatchConflictPolicy, BatchJobSpec, BatchResizeSpec, BatchTargetError, WatermarkAnchor,
+    WatermarkSpec,
+};
 pub use cancel::CancelToken;
 pub use compare::{CompareLayout, CompareSlot, CompareSyncMode};
 pub use config::{AppConfig, ExternalOpenMode, InstanceMode, Language, ThemeMode, config_path};

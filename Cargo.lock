@@ -3346,6 +3346,7 @@ name = "viewrs-annotate"
 version = "0.3.0"
 dependencies = [
  "ab_glyph",
+ "epaint_default_fonts",
  "tiny-skia",
  "viewrs-core",
 ]

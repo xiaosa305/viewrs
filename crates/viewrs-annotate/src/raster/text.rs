@@ -47,10 +47,10 @@ type Emit<'a, 'f> =
     dyn FnMut(usize, &FontRef<'f>, char, Glyph, Rect) -> Result<(), AnnotateError> + 'a;
 
 #[derive(Default)]
-pub(super) struct Faces<'a>(Vec<(usize, FontRef<'a>)>);
+pub(crate) struct Faces<'a>(Vec<(usize, FontRef<'a>)>);
 
 impl<'a> Faces<'a> {
-    pub(super) fn load(
+    pub(crate) fn load(
         &mut self,
         fonts: &'a [RasterFontRef],
         cancel: &CancelToken,
@@ -85,7 +85,21 @@ impl<'a> Faces<'a> {
         Err(AnnotateError::MissingGlyph(ch))
     }
 
-    pub(super) fn draw(
+    pub(crate) fn validate_text(
+        &self,
+        text: &str,
+        cancel: &CancelToken,
+    ) -> Result<(), AnnotateError> {
+        for ch in text.chars() {
+            check_cancelled(cancel)?;
+            if !matches!(ch, '\n' | '\r') {
+                self.glyph(ch)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn draw(
         &self,
         canvas: &mut Pixmap,
         kind: &AnnotationKind,
