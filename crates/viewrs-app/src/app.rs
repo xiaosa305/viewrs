@@ -6,6 +6,8 @@ mod color;
 mod compare;
 mod document;
 mod export;
+mod file_host;
+mod file_ops;
 mod filmstrip;
 mod gallery;
 mod gallery_host;
@@ -46,6 +48,9 @@ pub struct Viewrs {
     persistence: Option<persistence::Persistence>,
     filmstrip: filmstrip::Filmstrip,
     stars: stars::Stars,
+    files: file_ops::Worker,
+    file_dialog: Option<file_host::Dialog>,
+    after_trash: Option<file_host::AfterTrash>,
     gallery: gallery::Gallery,
     settings: settings::Settings,
     instance: crate::platform::Instance,
@@ -98,6 +103,9 @@ impl Viewrs {
             persistence: None,
             filmstrip: filmstrip::Filmstrip::new(ctx.clone())?,
             stars: Default::default(),
+            files: Default::default(),
+            file_dialog: None,
+            after_trash: None,
             gallery: Default::default(),
             settings: settings::Settings::default(),
             instance: Default::default(),
@@ -210,7 +218,8 @@ impl Viewrs {
     }
 
     fn busy(&self) -> bool {
-        self.workspace.restoring()
+        self.file_blocked()
+            || self.workspace.restoring()
             || self.workspace.picking()
             || self.stars.writing()
             || self.session().is_some_and(|session| session.worker.busy())
@@ -741,6 +750,7 @@ impl Viewrs {
             {
                 self.updates.check(&ctx);
             }
+            self.poll_files(&ctx);
             self.poll_stars(&ctx);
             self.poll_job(&ctx);
             self.poll_color(&ctx);
@@ -773,6 +783,7 @@ impl Viewrs {
                     && !was_exporting
                     && self.export.is_none()
                     && !self.pixel.modal()
+                    && !self.file_blocked()
                     && !self.workspace.picking()
                     && !self.annotation.editing()
                     && !input.raw.dropped_files.is_empty()
@@ -792,7 +803,8 @@ impl Viewrs {
         }
         let mut action = None;
         let popup = egui::Popup::is_any_open(&ctx);
-        let shortcuts = !self.workspace.picking()
+        let shortcuts = !self.file_blocked()
+            && !self.workspace.picking()
             && !self.workspace.restoring()
             && !self.settings.open
             && !self.color.modal()
@@ -844,7 +856,8 @@ impl Viewrs {
         {
             self.poll_instance(&ctx);
         }
-        if self.workspace.picking()
+        if self.file_blocked()
+            || self.workspace.picking()
             || self.workspace.restoring()
             || self.settings.open
             || self.color.modal()
@@ -868,7 +881,9 @@ impl Viewrs {
         if self.showing_gallery() {
             self.show_gallery(ui);
             self.sync_title(&ctx);
-            if self.settings.open {
+            if self.file_dialog.is_some() {
+                self.show_file_dialog(&ctx);
+            } else if self.settings.open {
                 self.settings_dialog(&ctx);
             } else if self.export.is_some() {
                 self.export_dialog(&ctx);
@@ -1013,7 +1028,9 @@ impl Viewrs {
         {
             self.edit(&ctx, request);
         }
-        if self.color.modal() {
+        if self.file_dialog.is_some() {
+            self.show_file_dialog(&ctx);
+        } else if self.color.modal() {
             self.color_dialog(&ctx);
         } else if self.settings.open {
             self.settings_dialog(&ctx);
@@ -1059,7 +1076,7 @@ impl eframe::App for Viewrs {
             if ctx.input(|input| input.viewport().minimized == Some(true)) {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             }
-            if self.pending.is_some() || self.workspace.picking() {
+            if self.pending.is_some() || self.workspace.picking() || self.file_blocked() {
                 ctx.request_repaint();
                 return;
             }

@@ -11,6 +11,7 @@ pub(super) const GRID_TEXTURE_CAPACITY: usize = 160;
 pub(super) enum Action {
     Open(usize),
     Star(usize),
+    File(usize, super::file_host::Operation),
 }
 
 pub(super) struct Gallery {
@@ -202,7 +203,14 @@ impl Gallery {
                         badge.hovered() && ready,
                     );
                     if ui.is_enabled() {
-                        if badge.clicked() && ready {
+                        card.context_menu(|ui| {
+                            if let Some(operation) = super::file_host::menu(ui, language) {
+                                action = Some(Action::File(index, operation));
+                            }
+                        });
+                        if card.secondary_clicked() {
+                            self.selected = Some(index);
+                        } else if badge.clicked() && ready {
                             action = Some(Action::Star(index));
                         } else if card.clicked() {
                             self.selected = Some(index);

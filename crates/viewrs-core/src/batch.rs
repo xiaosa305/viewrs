@@ -87,7 +87,7 @@ pub enum BatchTargetError {
     ReservedTarget,
 }
 
-fn valid_name(name: &str) -> bool {
+pub fn valid_name(name: &str) -> bool {
     if name.is_empty()
         || name.ends_with([' ', '.'])
         || name.encode_utf16().count() > 255

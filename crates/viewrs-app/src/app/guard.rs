@@ -11,12 +11,13 @@ pub(super) enum PendingAction {
     Select(usize),
     EnableFilter,
     UnstarCurrent(PathBuf),
+    File(super::file_ops::Request, Option<super::file_ops::Stamp>),
     Close,
 }
 
 impl Viewrs {
     pub(super) fn request(&mut self, ctx: &egui::Context, mut action: PendingAction) {
-        if self.pending.is_some() || self.workspace.picking() {
+        if self.pending.is_some() || self.workspace.picking() || self.file_blocked() {
             return;
         }
         self.exit_compare(ctx);
@@ -91,6 +92,7 @@ impl Viewrs {
         self.sync_dirty();
         let target = match self.pending {
             Some(PendingAction::CloseTab(id)) => Some(id),
+            Some(PendingAction::File(ref request, _)) => self.viewer.tabs.find(request.source()),
             Some(PendingAction::Close) if !self.dirty() => {
                 self.viewer.tabs.dirty_tabs().next().map(|tab| tab.id)
             }
@@ -113,11 +115,13 @@ impl Viewrs {
                 Some(
                     PendingAction::Open(_) | PendingAction::NewTab(_) | PendingAction::Activate(_),
                 ) => {}
+                Some(PendingAction::File(..)) if target != self.viewer.tabs.active() => {}
                 Some(PendingAction::CloseTab(id)) if self.viewer.tabs.active() != Some(id) => {}
                 _ => return,
             }
         }
         match self.pending.take() {
+            Some(PendingAction::File(request, stamp)) => self.file_after_guard(ctx, request, stamp),
             Some(PendingAction::NewTab(path)) => self.viewer.open_as(vec![path], OpenMode::NewTab),
             Some(PendingAction::Activate(id)) => self.activate_tab(ctx, id),
             Some(PendingAction::CloseTab(id)) => self.close_tab(ctx, id),
@@ -144,6 +148,13 @@ impl Viewrs {
     }
 
     pub(super) fn discard_pending(&mut self, ctx: &egui::Context) {
+        if let Some(PendingAction::File(..)) = &self.pending
+            && let Some(PendingAction::File(request, stamp)) = self.pending.take()
+        {
+            // Only discard once the operation actually succeeds, after any picker or confirmation.
+            self.file_after_guard(ctx, request, stamp);
+            return;
+        }
         if let Some(image) = &mut self.viewer.current_image {
             image.session.discard();
             self.canvas.view = None;

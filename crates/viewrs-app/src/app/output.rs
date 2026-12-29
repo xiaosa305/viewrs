@@ -174,7 +174,11 @@ impl Viewrs {
                 }
             }
             Ok(JobOutput::Copied) => self.success(ctx, Key::Copied),
-            Ok(JobOutput::Saved { outcome, .. }) => {
+            Ok(JobOutput::Saved { outcome, original }) => {
+                if original && let Some(super::PendingAction::File(_, stamp)) = &mut self.pending {
+                    // A confirmed overwrite replaced the source. Prepare must take a fresh identity.
+                    *stamp = None;
+                }
                 self.export = None;
                 self.success(ctx, exif_message(outcome.exif_status));
             }

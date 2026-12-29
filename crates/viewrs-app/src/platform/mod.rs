@@ -23,6 +23,9 @@ pub trait Platform {
     fn fetch_latest_release() -> io::Result<Vec<u8>>;
     fn open_external_url(url: &str) -> io::Result<()>;
     fn chinese_font(labels: &[&str]) -> Option<FontData>;
+    fn move_to_trash(path: &Path) -> io::Result<()>;
+    fn pick_folder(initial: Option<&Path>) -> Option<PathBuf>;
+    fn move_no_replace(source: &Path, target: &Path) -> io::Result<()>;
     fn pick_open_path() -> Option<PathBuf>;
     fn pick_save_path(suggested: &Path, extension: &str) -> Option<PathBuf>;
     fn copy_text_to_clipboard(text: &str) -> io::Result<()>;

@@ -10,6 +10,7 @@ use viewrs_core::StarStore;
 pub(super) enum Change {
     Add(PathBuf),
     Remove(PathBuf),
+    Rename(PathBuf, PathBuf),
 }
 
 fn read_store(bytes: Option<&[u8]>) -> Result<StarStore, Key> {
@@ -49,6 +50,7 @@ fn update(path: &Path, change: Change) -> Result<StarStore, Key> {
         }
         Change::Add(_) => {}
         Change::Remove(file) => store.on_removed(&file),
+        Change::Rename(old, new) => store.on_renamed(&old, &new),
     }
     let mut bytes = serde_json::to_vec(&store).map_err(|_| Key::StarsFailed)?;
     bytes.push(b'\n');
@@ -62,10 +64,20 @@ pub(super) struct Stars {
     pub data: StarStore,
     pub error: Option<Key>,
     initialized: bool,
+    file_change: bool,
     worker: Option<JoinHandle<Result<StarStore, Key>>>,
 }
 
 impl Stars {
+    pub fn loading(&self) -> bool {
+        !self.initialized && self.worker.is_some()
+    }
+
+    pub fn file_change(&mut self, ctx: &egui::Context, change: Change) {
+        self.change(ctx, change);
+        self.file_change = self.writing();
+    }
+
     pub fn ready(&self) -> bool {
         self.initialized && self.worker.is_none()
     }
@@ -144,7 +156,14 @@ impl Viewrs {
         if !self.stars.poll(ctx) {
             return;
         }
+        let file_change = std::mem::take(&mut self.stars.file_change);
         if let Some(error) = self.stars.error {
+            let error = if file_change {
+                Key::FileStarsFailed
+            } else {
+                error
+            };
+            self.stars.error = Some(error);
             self.viewer.error = Some(error);
             if writing && matches!(self.pending, Some(super::PendingAction::Close)) {
                 self.pending = None;

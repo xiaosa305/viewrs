@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
-    sync::Arc,
+    sync::{Arc, mpsc},
 };
 
 use eframe::egui::{self, Color32, Rect, TextureHandle, pos2, vec2};
@@ -62,7 +62,9 @@ impl Textures {
 
 pub(super) struct Filmstrip {
     pub(super) expanded: bool,
-    pool: ThumbnailPool,
+    pool: Arc<ThumbnailPool>,
+    replacement: Option<mpsc::Receiver<Result<ThumbnailPool, DecodeError>>>,
+    stale: bool,
     generation: Option<u64>,
     view: View,
     current: Option<usize>,
@@ -72,14 +74,19 @@ pub(super) struct Filmstrip {
 }
 
 impl Filmstrip {
-    pub(super) fn new(ctx: egui::Context) -> Result<Self, DecodeError> {
-        let pool = ThumbnailPool::new_with_on_event(
+    fn new_pool(ctx: egui::Context) -> Result<ThumbnailPool, DecodeError> {
+        ThumbnailPool::new_with_on_event(
             Default::default(),
             Some(Arc::new(move || ctx.request_repaint())),
-        )?;
+        )
+    }
+
+    pub(super) fn new(ctx: egui::Context) -> Result<Self, DecodeError> {
         Ok(Self {
             expanded: false,
-            pool,
+            pool: Arc::new(Self::new_pool(ctx)?),
+            replacement: None,
+            stale: false,
             generation: None,
             view: View::Strip,
             current: None,
@@ -87,6 +94,53 @@ impl Filmstrip {
             failed: HashSet::new(),
             textures: Textures::default(),
         })
+    }
+
+    pub(super) fn resetting(&self) -> bool {
+        self.replacement.is_some()
+    }
+
+    pub(super) fn reset_pool(&mut self, ctx: &egui::Context) -> Result<(), Key> {
+        self.clear();
+        if self.resetting() {
+            return Ok(());
+        }
+        self.stale = true;
+        let old = self.pool.clone();
+        let ctx = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("viewrs-thumbnail-reset".into())
+            .spawn(move || {
+                old.shutdown();
+                let _ = tx.send(Self::new_pool(ctx.clone()));
+                ctx.request_repaint();
+            })
+            .map_err(|_| Key::ThumbnailFailed)?;
+        self.replacement = Some(rx);
+        Ok(())
+    }
+
+    pub(super) fn poll_reset(&mut self, ctx: &egui::Context) -> Result<(), Key> {
+        let Some(rx) = &self.replacement else {
+            return Ok(());
+        };
+        let result = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(40));
+                return Ok(());
+            }
+            result => result,
+        };
+        self.replacement = None;
+        self.pool = Arc::new(
+            result
+                .ok()
+                .and_then(Result::ok)
+                .ok_or(Key::ThumbnailFailed)?,
+        );
+        self.stale = false;
+        Ok(())
     }
 
     pub(super) fn clear(&mut self) {
@@ -228,6 +282,9 @@ impl Filmstrip {
         range: Range<usize>,
         margin: usize,
     ) {
+        if self.stale {
+            return;
+        }
         let (capacity, edge) = self.view.limits();
         let window =
             range.start.saturating_sub(margin)..dir.len().min(range.end.saturating_add(margin));
@@ -294,6 +351,45 @@ impl Filmstrip {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn file_change_retires_thumbnail_cache_even_if_size_and_timestamp_match() {
+        use std::{
+            fs,
+            time::{Duration, Instant},
+        };
+        let ctx = egui::Context::default();
+        let mut strip = Filmstrip::new(ctx.clone()).unwrap();
+        let album = crate::app::tests::Album::new();
+        let path = album.image("1.pbm");
+        let timestamp = fs::metadata(&path).unwrap().modified().unwrap();
+        let read = |strip: &Filmstrip| {
+            strip
+                .pool
+                .submit(path.clone(), 144, CancelToken::new())
+                .unwrap();
+            strip.pool.recv().unwrap()
+        };
+        let before = read(&strip).result.unwrap();
+        assert!(read(&strip).from_cache);
+        fs::write(&path, b"P1\n1 1\n1\n").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(timestamp)
+            .unwrap();
+        strip.reset_pool(&ctx).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while strip.resetting() {
+            strip.poll_reset(&ctx).unwrap();
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        let after = read(&strip);
+        assert!(!after.from_cache);
+        assert_ne!(before.as_bytes(), after.result.unwrap().as_bytes());
+    }
 
     #[test]
     fn viewport_requests_only_visible_and_eight_neighbors_and_cancels_old_work() {

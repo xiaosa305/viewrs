@@ -330,6 +330,9 @@ impl Viewrs {
                 self.workspace.parked.remove(&id);
             }
         }
+        if self.after_trash.is_some() && !self.viewer.loading() {
+            self.finish_neighbor(ctx);
+        }
         if let Some(action) = self.viewer.route.take() {
             self.request(ctx, action);
         }

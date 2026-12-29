@@ -137,6 +137,12 @@ impl Viewer {
         matches!(self.mode, OpenMode::Restore(_))
     }
 
+    pub(super) fn open_neighbor(&mut self, path: PathBuf) {
+        self.cancel_pending();
+        self.mode = OpenMode::NewTab;
+        self.active_decode = Some(self.decode_pool.request_current_media(path));
+    }
+
     pub fn reopen(&mut self, path: PathBuf, frame: usize) {
         self.cancel_pending();
         self.mode = OpenMode::Restore(frame);

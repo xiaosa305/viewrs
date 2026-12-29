@@ -107,7 +107,7 @@ fn scan(job: &Request, mut send: impl FnMut(OpenEvent)) {
     ));
 }
 
-fn index(
+pub(super) fn index(
     parent: &Path,
     current: Option<&Path>,
     cancel: &CancelToken,

@@ -212,6 +212,7 @@ impl Viewrs {
             }
         }
         self.filter_control(ui);
+        self.file_menu(ui, None);
     }
 
     pub(super) fn show_gallery(&mut self, ui: &mut egui::Ui) {
@@ -224,6 +225,7 @@ impl Viewrs {
                     self.leave_gallery(&ctx);
                 }
                 self.filter_control(ui);
+                self.file_menu(ui, self.gallery.selected);
                 self.gallery.size_control(ui, lang);
                 if ui.button(label(Key::Fullscreen)).clicked() {
                     self.toggle_fullscreen(&ctx);
@@ -237,6 +239,8 @@ impl Viewrs {
         egui::CentralPanel::default().show(ui, |ui| {
             if let Some(error) = self.viewer.error {
                 ui.colored_label(ui.visuals().error_fg_color, label(error));
+            } else if let Some((message, _)) = self.notice {
+                ui.label(label(message));
             }
             if self.viewer.loading() || self.busy() {
                 ui.disable();
@@ -266,6 +270,7 @@ impl Viewrs {
             }
         });
         match action {
+            Some(Action::File(index, operation)) => self.begin_file(&ctx, Some(index), operation),
             Some(Action::Open(index)) => self.open_card(&ctx, index),
             Some(Action::Star(index)) => {
                 if let Some(path) = self

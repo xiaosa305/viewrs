@@ -22,7 +22,7 @@ use crate::{i18n::Key, platform::Platform};
 #[cfg(not(test))]
 use crate::platform::System;
 #[cfg(test)]
-use tests::TestPlatform as System;
+pub(super) use tests::TestPlatform as System;
 
 pub(super) enum EditRequest {
     Crop(PixelRect),
@@ -387,7 +387,7 @@ mod tests {
     use std::{io, path::Path};
     use viewrs_codec::{ExportOptions, decode_bytes};
 
-    pub(super) struct TestPlatform;
+    pub(in crate::app) struct TestPlatform;
 
     impl Platform for TestPlatform {
         fn fetch_latest_release() -> io::Result<Vec<u8>> {
@@ -402,6 +402,15 @@ mod tests {
         }
         fn chinese_font(_: &[&str]) -> Option<egui::FontData> {
             None
+        }
+        fn move_to_trash(_: &Path) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn pick_folder(_: Option<&Path>) -> Option<PathBuf> {
+            None
+        }
+        fn move_no_replace(source: &Path, target: &Path) -> io::Result<()> {
+            crate::platform::System::move_no_replace(source, target)
         }
         fn pick_open_path() -> Option<PathBuf> {
             None

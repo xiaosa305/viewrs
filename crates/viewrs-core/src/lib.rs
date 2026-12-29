@@ -15,7 +15,7 @@ mod viewport;
 
 pub use batch::{
     BatchConflictPolicy, BatchJobSpec, BatchResizeSpec, BatchTargetError, WatermarkAnchor,
-    WatermarkSpec,
+    WatermarkSpec, valid_name,
 };
 pub use cancel::CancelToken;
 pub use compare::{CompareLayout, CompareSlot, CompareSyncMode};
@@ -32,7 +32,7 @@ pub use input::{BindableAction, BindingConflict, InputBindings, Key, KeyChord, W
 pub use natural_sort::natural_cmp;
 pub use pixels::{PixelError, PixelRect, RgbaBuffer};
 pub use slideshow::{SlideshowConfig, SlideshowState};
-pub use stars::{MAX_STARS, StarLimitReached, StarStore};
+pub use stars::{MAX_STARS, StarLimitReached, StarStore, path_key};
 pub use tabs::{MAX_TABS, TabEntry, TabId, TabLimitReached, TabManager};
 pub use version::{AppVersion, ParseVersionError};
 pub use viewport::{

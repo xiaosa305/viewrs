@@ -22,6 +22,54 @@ use std::{
 
 pub struct System;
 
+impl System {
+    pub(crate) fn create_staging(path: &Path) -> io::Result<fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(path)
+    }
+
+    pub(crate) fn protected_reader(path: &Path) -> io::Result<fs::File> {
+        use ::windows::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+            .open(path)
+    }
+
+    pub(crate) fn reparse(metadata: &fs::Metadata) -> bool {
+        use ::windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    }
+
+    pub(crate) fn allowed_root(path: &Path) -> bool {
+        use std::path::{Component, Prefix};
+        let Some(Component::Prefix(prefix)) = path.components().next() else {
+            return false;
+        };
+        match prefix.kind() {
+            Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
+            Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                server.to_str().is_some_and(viewrs_core::valid_name)
+                    && share.to_str().is_some_and(|name| {
+                        viewrs_core::valid_name(name)
+                            && !name.eq_ignore_ascii_case("pipe")
+                            && !name.eq_ignore_ascii_case("mailslot")
+                    })
+            }
+            _ => false,
+        }
+    }
+}
+
 fn release_body(mut response: ureq::http::Response<ureq::Body>) -> io::Result<Vec<u8>> {
     if response.status() != ureq::http::StatusCode::OK {
         return Err(io::ErrorKind::InvalidData.into());
@@ -83,6 +131,47 @@ impl Platform for System {
                 labels.iter().all(|s| probe.has_glyphs(&id, s))
             },
         )
+    }
+
+    fn move_to_trash(path: &Path) -> io::Result<()> {
+        trash::delete(path).map_err(io::Error::other)
+    }
+
+    fn pick_folder(initial: Option<&Path>) -> Option<PathBuf> {
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(folder) = initial {
+            dialog = dialog.set_directory(folder);
+        }
+        dialog.pick_folder()
+    }
+
+    #[allow(unsafe_code)]
+    fn move_no_replace(source: &Path, target: &Path) -> io::Result<()> {
+        use ::windows::{
+            Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW},
+            core::PCWSTR,
+        };
+        use std::os::windows::ffi::OsStrExt;
+
+        fn wide(path: &Path) -> io::Result<Vec<u16>> {
+            let mut units: Vec<_> = path.as_os_str().encode_wide().collect();
+            if units.contains(&0) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            units.push(0);
+            Ok(units)
+        }
+        let from = wide(source)?;
+        let to = wide(target)?;
+        // SAFETY: 两个以 NUL 结尾的 UTF-16 缓冲区在同步调用期间有效，零标志禁止覆盖和跨卷复制。
+        unsafe {
+            MoveFileExW(
+                PCWSTR(from.as_ptr()),
+                PCWSTR(to.as_ptr()),
+                MOVE_FILE_FLAGS(0),
+            )
+        }
+        .map_err(|error| io::Error::from_raw_os_error(error.code().0 & 0xffff))
     }
 
     fn pick_open_path() -> Option<PathBuf> {
