@@ -140,6 +140,10 @@ impl DirectoryIndex {
         self.select_index(self.len().checked_sub(1)?)
     }
 
+    pub fn clear_selection(&mut self) {
+        self.current = None;
+    }
+
     pub fn select_index(&mut self, index: usize) -> Option<&Path> {
         let entry = self.entries.get(index)?;
         self.current = Some(index);

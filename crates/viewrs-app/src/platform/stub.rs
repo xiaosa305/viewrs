@@ -11,6 +11,22 @@ use super::Platform;
 pub struct System;
 
 impl System {
+    pub(crate) fn create_staging(_path: &Path) -> io::Result<std::fs::File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(crate) fn protected_reader(_path: &Path) -> io::Result<std::fs::File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub(crate) fn reparse(metadata: &std::fs::Metadata) -> bool {
+        metadata.is_symlink()
+    }
+
+    pub(crate) fn allowed_root(_path: &Path) -> bool {
+        false
+    }
+
     pub(crate) fn start_instance(
         _config: Option<&Path>,
         _paths: &[PathBuf],
@@ -36,6 +52,21 @@ impl Platform for System {
         None
     }
 
+    fn move_to_trash(_path: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn pick_folder(_initial: Option<&Path>) -> Option<PathBuf> {
+        None
+    }
+
+    fn move_no_replace(_source: &Path, _target: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    fn pick_open_path() -> Option<PathBuf> {
+        None
+    }
     fn pick_save_path(_suggested: &Path, _extension: &str) -> Option<PathBuf> {
         None
     }

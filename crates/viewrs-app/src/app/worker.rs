@@ -22,7 +22,7 @@ use crate::{i18n::Key, platform::Platform};
 #[cfg(not(test))]
 use crate::platform::System;
 #[cfg(test)]
-use tests::TestPlatform as System;
+pub(super) use tests::TestPlatform as System;
 
 pub(super) enum EditRequest {
     Crop(PixelRect),
@@ -139,6 +139,15 @@ fn compose(
     let (pixels, annotations) = work.map_or((source.as_rgba_buffer()?, &empty), |doc| {
         (&doc.state.pixels, &doc.state.annotations)
     });
+    composite(pixels, annotations, fonts, cancel)
+}
+
+pub(super) fn composite(
+    pixels: &RgbaBuffer,
+    annotations: &AnnotationDocument,
+    fonts: &[RasterFontRef],
+    cancel: &CancelToken,
+) -> Result<RgbaBuffer, Key> {
     composite_annotations(pixels, annotations, fonts, cancel).map_err(|error| match error {
         AnnotateError::Cancelled => Key::Cancelled,
         AnnotateError::MissingGlyph(_) => Key::MissingGlyph,
@@ -152,6 +161,7 @@ impl Job {
         source_image: &Snapshot,
         working: &mut Option<WorkingDocument>,
         cancel: &CancelToken,
+        work_limit: usize,
     ) -> Result<JobOutput, Key> {
         check_cancel(cancel)?;
         match self {
@@ -221,7 +231,9 @@ impl Job {
                 Ok(JobOutput::Prepared)
             }
             Self::Undo | Self::Redo => {
-                let WorkingDocument { state, history } = working.as_mut().ok_or(Key::EditFailed)?;
+                let work = working.as_mut().ok_or(Key::EditFailed)?;
+                work.begin_change(work_limit, true);
+                let WorkingDocument { state, history } = work;
                 state.cancel = cancel.clone();
                 if matches!(self, Self::Undo) {
                     history.undo(state)?;
@@ -232,14 +244,29 @@ impl Job {
             }
             Self::Edit(request) => {
                 let pixels = source_image.as_rgba_buffer()?;
-                let WorkingDocument { state, history } =
-                    working.get_or_insert_with(|| WorkingDocument::new(pixels));
+                if let EditRequest::Resize(size, _) = &request {
+                    let current = working.as_ref().map_or(pixels, |work| &work.state.pixels);
+                    let output = (size.width as usize)
+                        .saturating_mul(size.height as usize)
+                        .saturating_mul(4);
+                    if output.saturating_add(current.byte_size()) > work_limit {
+                        return Err(Key::EditBudgetExceeded);
+                    }
+                }
+                let mut fresh = working.is_none().then(|| WorkingDocument::new(pixels));
+                let work = working.as_mut().or(fresh.as_mut()).ok_or(Key::EditFailed)?;
+                work.begin_change(work_limit, false);
+                let WorkingDocument { state, history } = work;
                 state.cancel = cancel.clone();
                 check_cancel(cancel)?;
                 let prepared = request.prepare(state, cancel);
                 check_cancel(cancel)?;
                 history.execute(prepared?, state)?;
-                Ok(display_pixels(&state.pixels))
+                let result = display_pixels(&state.pixels);
+                if working.is_none() {
+                    *working = fresh;
+                }
+                Ok(result)
             }
         }
     }
@@ -281,6 +308,7 @@ impl Worker {
         source: Arc<Snapshot>,
         working: &mut Option<WorkingDocument>,
         job: Job,
+        work_limit: usize,
     ) -> Result<(), Key> {
         if self.busy() {
             return Err(Key::Busy);
@@ -295,7 +323,7 @@ impl Worker {
             .spawn(move || {
                 let mut working = recv.recv().ok()?;
                 let result = catch_unwind(AssertUnwindSafe(|| {
-                    job.run::<System>(&source, &mut working, &token)
+                    job.run::<System>(&source, &mut working, &token, work_limit)
                 }))
                 .unwrap_or(Err(Key::EditFailed));
                 ctx.request_repaint();
@@ -359,7 +387,7 @@ mod tests {
     use std::{io, path::Path};
     use viewrs_codec::{ExportOptions, decode_bytes};
 
-    pub(super) struct TestPlatform;
+    pub(in crate::app) struct TestPlatform;
 
     impl Platform for TestPlatform {
         fn fetch_latest_release() -> io::Result<Vec<u8>> {
@@ -375,6 +403,18 @@ mod tests {
         fn chinese_font(_: &[&str]) -> Option<egui::FontData> {
             None
         }
+        fn move_to_trash(_: &Path) -> io::Result<()> {
+            Err(io::ErrorKind::Unsupported.into())
+        }
+        fn pick_folder(_: Option<&Path>) -> Option<PathBuf> {
+            None
+        }
+        fn move_no_replace(source: &Path, target: &Path) -> io::Result<()> {
+            crate::platform::System::move_no_replace(source, target)
+        }
+        fn pick_open_path() -> Option<PathBuf> {
+            None
+        }
         fn pick_save_path(_: &Path, _: &str) -> Option<PathBuf> {
             None
         }
@@ -385,6 +425,51 @@ mod tests {
             assert!(!pixels.as_bytes().is_empty());
             Ok(())
         }
+    }
+
+    #[test]
+    fn rejected_first_edit_leaves_no_working_document_in_the_session() {
+        let image = decode_bytes(
+            b"P1\n2 1\n0 1\n",
+            None,
+            &Default::default(),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let source = Snapshot::new(
+            Arc::new(viewrs_codec::DecodedMedia::Static(Arc::new(image))),
+            0,
+            None,
+        )
+        .unwrap();
+        let ctx = egui::Context::default();
+        let color = egui::ColorImage::from_rgba_unmultiplied(
+            [2, 1],
+            source.as_rgba_buffer().unwrap().as_bytes(),
+        );
+        let mut session = crate::app::document::EditSession::new(&ctx, (source, color));
+        session.work_limit = 7;
+        assert_eq!(
+            session.start(&ctx, Job::Prepare),
+            Err(Key::EditBudgetExceeded)
+        );
+        assert!(!session.worker.busy());
+        session.work_limit = 8;
+        session
+            .start(&ctx, Job::Edit(EditRequest::Flip(FlipAxis::Horizontal)))
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(result) = session.poll(&ctx) {
+                assert!(matches!(result, Err(Key::EditBudgetExceeded)));
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            thread::yield_now();
+        }
+        assert!(session.working.is_none());
+        assert!(!session.has_edits());
+        assert_eq!(session.texture.id(), session.original.id());
     }
 
     #[test]
@@ -407,7 +492,7 @@ mod tests {
             fonts: Arc::default(),
         };
         assert!(matches!(
-            export(source.clone()).run::<TestPlatform>(&image, &mut work, &cancel),
+            export(source.clone()).run::<TestPlatform>(&image, &mut work, &cancel, usize::MAX),
             Ok(JobOutput::Confirm(_))
         ));
         assert_eq!(std::fs::read(&source).unwrap(), bytes);
@@ -422,7 +507,7 @@ mod tests {
             },
         ] {
             assert!(matches!(
-                job.run::<TestPlatform>(&image, &mut work, &cancel),
+                job.run::<TestPlatform>(&image, &mut work, &cancel, usize::MAX),
                 Err(Key::Cancelled)
             ));
         }

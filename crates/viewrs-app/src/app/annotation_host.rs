@@ -23,10 +23,15 @@ impl Viewrs {
         if enabled {
             self.freeze_media();
         }
-        self.commit_text(ctx);
+        if !self.commit_text(ctx) {
+            return;
+        }
         self.annotation.cancel_drag();
         self.pixel = Default::default();
         self.annotating = enabled;
+        if enabled {
+            self.refresh_edit_budget();
+        }
         if enabled
             && let Some(image) = &mut self.viewer.current_image
             && image.session.working.is_none()
@@ -38,15 +43,16 @@ impl Viewrs {
     }
 
     pub(super) fn annotate(&mut self, ctx: &egui::Context, command: AnnotateCommand) {
-        let Some(work) = self
-            .viewer
-            .current_image
-            .as_mut()
-            .and_then(|image| image.session.working.as_mut())
-        else {
+        self.refresh_edit_budget();
+        let Some(image) = self.viewer.current_image.as_mut() else {
             self.annotation.cancel_drag();
             return;
         };
+        let Some(work) = image.session.working.as_mut() else {
+            self.annotation.cancel_drag();
+            return;
+        };
+        work.begin_change(image.session.work_limit, false);
         match work
             .history
             .execute(DocumentCommand::Annotate(command), &mut work.state)
@@ -58,12 +64,13 @@ impl Viewrs {
             Err(error) => {
                 self.annotation.cancel_drag();
                 self.viewer.error = Some(error);
+                self.annotation.refocus_text(ctx);
             }
         }
         ctx.request_repaint();
     }
 
-    pub(super) fn commit_text(&mut self, ctx: &egui::Context) {
+    pub(super) fn commit_text(&mut self, ctx: &egui::Context) -> bool {
         if self.annotation.editing()
             && let Some(document) = self
                 .viewer
@@ -74,9 +81,10 @@ impl Viewrs {
         {
             self.annotate(ctx, command);
         }
+        !self.annotation.editing()
     }
 
-    pub(super) fn finish_inline_input(&mut self, ctx: &egui::Context) {
+    pub(super) fn finish_inline_input(&mut self, ctx: &egui::Context) -> bool {
         // 单独的 Ui 先消费上帧画布中的文本输入，不改变工具栏按钮在按下与松开之间的自动 ID。
         let mut editor_ui = egui::Ui::new(
             ctx.clone(),
@@ -94,8 +102,9 @@ impl Viewrs {
                     .editor(&mut editor_ui, self.canvas_rect, view.transform, doc)
         {
             self.annotate(ctx, command);
+            return !self.annotation.editing();
         }
-        self.commit_text(ctx);
+        self.commit_text(ctx)
     }
 
     pub(super) fn annotation_bar(&mut self, ui: &mut egui::Ui) {

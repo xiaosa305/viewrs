@@ -47,6 +47,7 @@ struct Inline {
     id: egui::Id,
     text: String,
     context: Option<egui::Context>,
+    pass: Option<u64>,
 }
 
 impl Drop for Inline {
@@ -94,6 +95,12 @@ impl AnnotationTools {
     }
 
     pub fn applied(&mut self, doc: &AnnotationDocument) {
+        if let Some(edit) = &self.inline
+            && let Some(item) = self.item(doc)
+            && matches!(&item.kind, Kind::TextBox { text, .. } if *text == edit.text)
+        {
+            self.inline = None;
+        }
         if std::mem::take(&mut self.new_text)
             && let Some(item) = doc.annotations().last()
         {
@@ -113,22 +120,31 @@ impl AnnotationTools {
                 id: egui::Id::unique(("inline-text", next_group())),
                 text: text.clone(),
                 context: None,
+                pass: None,
             });
             self.drag = None;
         }
     }
 
     pub fn commit_text(&mut self, doc: &AnnotationDocument) -> Option<AnnotateCommand> {
-        let mut edit = self.inline.take()?;
+        let edit = self.inline.as_ref()?;
         let mut item = self.item(doc)?.clone();
         let Kind::TextBox { text, .. } = &mut item.kind else {
             return None;
         };
         if *text == edit.text {
+            self.inline = None;
             return None;
         }
-        *text = std::mem::take(&mut edit.text);
+        // Keep the draft until the command stack accepts the change.
+        text.clone_from(&edit.text);
         Some(AnnotateCommand::update(item, None))
+    }
+
+    pub fn refocus_text(&self, ctx: &egui::Context) {
+        if let Some(edit) = &self.inline {
+            ctx.memory_mut(|memory| memory.request_focus(edit.id));
+        }
     }
 
     pub fn key(&mut self, key: egui::Key, doc: &AnnotationDocument) -> Option<AnnotateCommand> {
@@ -402,6 +418,10 @@ impl AnnotationTools {
         let origin = top_left.max(canvas.min).min(canvas.max - size);
         let rect = Rect::from_min_size(origin, size);
         let edit = self.inline.as_mut()?;
+        let pass = ui.ctx().cumulative_pass_nr();
+        if edit.pass.replace(pass) == Some(pass) {
+            return None;
+        }
         let id = edit.id;
         if edit.context.is_none() {
             edit.context = Some(ui.ctx().clone());

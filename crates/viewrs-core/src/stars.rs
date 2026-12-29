@@ -11,12 +11,12 @@ use std::{
 pub const MAX_STARS: usize = 50_000;
 
 #[cfg(not(windows))]
-pub(crate) fn path_key(path: &Path) -> PathBuf {
+pub fn path_key(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
 #[cfg(windows)]
-pub(crate) fn path_key(path: &Path) -> PathBuf {
+pub fn path_key(path: &Path) -> PathBuf {
     use crate::directory::single_mapping;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
     let mut units = Vec::new();

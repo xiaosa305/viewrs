@@ -14,7 +14,7 @@ pub(super) enum SnapshotAction {
 }
 
 pub(super) struct Playback {
-    index: usize,
+    pub(super) index: usize,
     paused: bool,
     finished: bool,
     plays: u32,
@@ -36,7 +36,7 @@ impl Default for Playback {
 }
 
 impl Playback {
-    fn align_to_display(&mut self, displayed: usize) {
+    pub(super) fn align_to_display(&mut self, displayed: usize) {
         if self.index == 0 && displayed != 0 && !self.paused {
             self.plays = self.plays.saturating_sub(1);
         }
@@ -115,6 +115,9 @@ impl Viewrs {
         }
         let enable = !self.inspector.picking;
         self.set_annotating(ctx, false);
+        if self.annotation.editing() {
+            return;
+        }
         self.inspector.picking = enable;
         if enable
             && let Some(image) = &mut self.viewer.current_image

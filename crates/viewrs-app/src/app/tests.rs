@@ -33,7 +33,7 @@ impl Drop for Album {
     }
 }
 
-fn frame(
+pub(super) fn frame(
     ctx: &egui::Context,
     app: &mut Viewrs,
     key: Option<InputKey>,
@@ -226,7 +226,16 @@ fn first_frame_drop_supersedes_cli_and_opens_the_first_valid_path_after_paint() 
     eframe::App::on_exit(&mut app);
 }
 
-fn loaded_app(ctx: &egui::Context, album: &Album) -> Viewrs {
+pub(super) fn settle_workspace(ctx: &egui::Context, app: &mut Viewrs) {
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while app.viewer.loading() || app.busy() || !app.workspace.queued.is_empty() {
+        frame(ctx, app, None, false);
+        assert!(Instant::now() < deadline, "{:?}", app.viewer.error);
+        std::thread::yield_now();
+    }
+}
+
+pub(super) fn loaded_app(ctx: &egui::Context, album: &Album) -> Viewrs {
     let first = album.image("1.pbm");
     album.image("2.pbm");
     let mut app = Viewrs::new(AppConfig::default(), true, vec![first], ctx.clone(), 8192).unwrap();
@@ -364,6 +373,7 @@ use viewrs_core::{
 
 fn annotated_state() -> DocumentState {
     let mut state = DocumentState {
+        budget: Default::default(),
         cancel: CancelToken::new(),
         pixels: RgbaBuffer::new(
             ImageSize {
@@ -467,7 +477,7 @@ fn settle_job(ctx: &egui::Context, app: &mut Viewrs) {
     }
 }
 
-fn edited_app(ctx: &egui::Context, album: &Album) -> Viewrs {
+pub(super) fn edited_app(ctx: &egui::Context, album: &Album) -> Viewrs {
     let mut app = loaded_app(ctx, album);
     let image = app.viewer.current_image.as_mut().unwrap();
     assert!(image.session.working.is_none());
@@ -527,7 +537,8 @@ fn keyboard_history_round_trip_and_pending_navigation() {
     assert!(app.pending.is_none());
     assert!(app.dirty());
     app.request(&ctx, PendingAction::Open(vec![album.0.join("missing")]));
-    assert!(matches!(app.pending, Some(PendingAction::Open(_))));
+    settle_workspace(&ctx, &mut app);
+    assert!(matches!(app.pending, Some(PendingAction::Replace(_))));
     app.discard_pending(&ctx);
     assert!(!app.editable());
     let session = app.session().unwrap();
@@ -559,7 +570,8 @@ fn ipc_focus_and_ordered_opens_respect_inline_text_and_pending_guard() {
     assert!(commands.contains(&ViewportCommand::Focus));
     app.poll_instance(&ctx);
     assert!(app.annotation.editing() && app.pending.is_none());
-    let first = vec![album.0.join("1.pbm")];
+    app.config.external_open_mode = viewrs_core::ExternalOpenMode::ReplaceCurrent;
+    let first = vec![album.image("3.pbm")];
     let second = vec![album.0.join("2.pbm")];
     app.instance.enqueue(first.clone()).unwrap();
     app.instance.enqueue(second.clone()).unwrap();
@@ -574,14 +586,16 @@ fn ipc_focus_and_ordered_opens_respect_inline_text_and_pending_guard() {
         },
     );
     output.textures_delta.clear();
+    settle_workspace(&ctx, &mut app);
     assert!(app.dirty() && !app.viewer.loading());
     let items = app.session().unwrap().annotations().unwrap().annotations();
     assert!(matches!(&items[0].kind, AnnotationKind::TextBox{text,..} if text=="Bt+01Y"));
     app.poll_instance(&ctx);
-    assert!(matches!(&app.pending, Some(PendingAction::Open(paths)) if paths == &first));
+    assert!(matches!(&app.pending, Some(PendingAction::Replace(paths)) if paths == &first));
     app.pending = None;
     app.poll_instance(&ctx);
-    assert!(matches!(&app.pending, Some(PendingAction::Open(paths)) if paths == &second));
+    settle_workspace(&ctx, &mut app);
+    assert!(matches!(&app.pending, Some(PendingAction::Replace(paths)) if paths == &second));
 }
 
 #[test]
@@ -788,7 +802,7 @@ fn tool_position(ctx: &egui::Context, app: &mut Viewrs, key: Key) -> egui::Pos2 
         .unwrap()
 }
 
-fn click_tool(ctx: &egui::Context, app: &mut Viewrs, key: Key) {
+pub(super) fn click_tool(ctx: &egui::Context, app: &mut Viewrs, key: Key) {
     let pos = tool_position(ctx, app, key);
     let button = |pressed| egui::Event::PointerButton {
         pos,
@@ -873,7 +887,7 @@ fn pixel_toolbar_clicks_submit_once_and_resize_modal_blocks_shortcuts() {
     assert!(!app.pixel.active());
 }
 
-fn canvas_input(
+pub(super) fn canvas_input(
     ctx: &egui::Context,
     app: &mut Viewrs,
     events: Vec<egui::Event>,
@@ -908,7 +922,7 @@ fn draw_gesture(ctx: &egui::Context, app: &mut Viewrs, start: egui::Pos2, end: e
     );
 }
 
-fn annotation_app(ctx: &egui::Context, album: &Album) -> Viewrs {
+pub(super) fn annotation_app(ctx: &egui::Context, album: &Album) -> Viewrs {
     let mut app = loaded_app(ctx, album);
     app.switch_language();
     click_tool(ctx, &mut app, Key::AnnotationTools);
@@ -1154,7 +1168,8 @@ fn inline_text_is_committed_before_focus_loss_and_dropped_file_guard() {
     );
     out.textures_delta.clear();
     assert!(egui::TextEdit::load_state(&ctx, edit_id).is_none());
-    assert!(matches!(app.pending, Some(PendingAction::Open(_))));
+    settle_workspace(&ctx, &mut app);
+    assert!(matches!(app.pending, Some(PendingAction::Replace(_))));
     assert!(!app.annotation.editing() && !app.viewer.loading());
     let items = app.session().unwrap().annotations().unwrap().annotations();
     assert_eq!(items.len(), 2);
@@ -1176,6 +1191,8 @@ fn document_and_viewer_controls_fit_default_window_in_both_languages() {
             Key::Export,
             Key::Copy,
             Key::Compare,
+            Key::CompareView,
+            Key::Slideshow,
             Key::Undo,
             Key::Redo,
             Key::Fit,
@@ -1473,7 +1490,7 @@ fn close_during_resize_can_save_the_dirty_image_before_exiting() {
     assert!(album.0.join("1-edited.png").is_file());
 }
 
-fn loaded_media(ctx: &egui::Context, path: PathBuf) -> Viewrs {
+pub(super) fn loaded_media(ctx: &egui::Context, path: PathBuf) -> Viewrs {
     let mut app = Viewrs::new(AppConfig::default(), true, vec![path], ctx.clone(), 8192).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while app.session().is_none() || app.viewer.loading() {
@@ -1520,6 +1537,15 @@ fn animated_frame_is_frozen_for_annotation_and_protected_on_export_then_released
     app.set_annotating(&ctx, false);
     frame(&ctx, &mut app, None, false);
     assert!(!app.viewer.current_image.as_ref().unwrap().frozen);
+    let animated_tab = app.viewer.tabs.active().unwrap();
+    let frame_id = app.session().unwrap().texture.id();
+    let weak = std::sync::Arc::downgrade(&app.session().unwrap().source);
+    app.request(&ctx, PendingAction::NewTab(album.image("other.pbm")));
+    settle_workspace(&ctx, &mut app);
+    assert!(weak.upgrade().is_none() && ctx.tex_manager().read().meta(frame_id).is_none());
+    app.request(&ctx, PendingAction::Activate(animated_tab));
+    settle_workspace(&ctx, &mut app);
+    assert_eq!(app.session().unwrap().source.frame, 1);
     let alias = album.0.join(".").join("anim.gif");
     app.viewer
         .current_image
@@ -2070,4 +2096,331 @@ fn compact_hidpi_panels_leave_a_canvas_and_inspector_wheel_does_not_zoom() {
             assert_eq!(app.canvas.percent(), scale);
         }
     }
+}
+
+#[test]
+fn tabs_release_textures_and_unedited_media_and_preserve_history() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    let first = app.viewer.tabs.active().unwrap();
+    let session = app.session().unwrap();
+    let ids = [session.texture.id(), session.original.id()];
+    assert_ne!(ids[0], ids[1]);
+    app.request(&ctx, PendingAction::NewTab(album.0.join("2.pbm")));
+    settle_workspace(&ctx, &mut app);
+    let second = app.viewer.tabs.active().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(app.viewer.tabs.dirty_tabs().next().unwrap().id, first);
+    assert!(
+        ids.iter()
+            .all(|id| ctx.tex_manager().read().meta(*id).is_none())
+    );
+    let clean = std::sync::Arc::downgrade(&app.session().unwrap().source);
+    let id = app.session().unwrap().texture.id();
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![press(InputKey::Tab, egui::Modifiers::CTRL)],
+    );
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Key {
+            key: InputKey::Tab,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::CTRL,
+        }],
+    );
+    assert!(clean.upgrade().is_none());
+    assert!(ctx.tex_manager().read().meta(id).is_none());
+    settle_workspace(&ctx, &mut app);
+    assert_eq!(app.viewer.tabs.active(), Some(first));
+    assert!(app.dirty() && app.session().unwrap().can_undo());
+    app.switch_language();
+    app.open_export(&ctx);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Export);
+    settle_job(&ctx, &mut app);
+    assert!(!app.dirty());
+    let persisted = std::sync::Arc::downgrade(&app.session().unwrap().source);
+    app.request(&ctx, PendingAction::Activate(second));
+    settle_workspace(&ctx, &mut app);
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![press(
+            InputKey::Tab,
+            egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+        )],
+    );
+    settle_workspace(&ctx, &mut app);
+    assert!(std::sync::Arc::ptr_eq(
+        &persisted.upgrade().unwrap(),
+        &app.session().unwrap().source
+    ));
+    app.history(&ctx, false);
+    settle_job(&ctx, &mut app);
+    assert!(app.dirty() && app.session().unwrap().can_redo());
+}
+
+#[test]
+fn tabs_close_single_dirty_then_last_clean_keeps_window() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    let id = app.viewer.tabs.active().unwrap();
+    app.switch_language();
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![press(InputKey::W, egui::Modifiers::CTRL)],
+    );
+    assert!(matches!(app.pending,Some(PendingAction::CloseTab(target)) if target==id));
+    click_tool(&ctx, &mut app, Key::Cancel);
+    assert!(app.dirty() && app.pending.is_none());
+    app.request(&ctx, PendingAction::CloseTab(id));
+    click_tool(&ctx, &mut app, Key::Discard);
+    assert!(app.viewer.tabs.entries().is_empty() && app.session().is_none());
+    assert!(app.instance.enqueue(vec![]).is_ok());
+}
+
+#[test]
+fn tabs_minimized_window_close_resumes_each_dirty_document_and_can_cancel() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    app.switch_language();
+    let first = app.viewer.tabs.active().unwrap();
+    app.request(&ctx, PendingAction::NewTab(album.0.join("2.pbm")));
+    settle_workspace(&ctx, &mut app);
+    app.edit(&ctx, EditRequest::Flip(viewrs_edit::FlipAxis::Horizontal));
+    settle_job(&ctx, &mut app);
+    app.request(&ctx, PendingAction::NewTab(album.image("3.pbm")));
+    settle_workspace(&ctx, &mut app);
+    assert_eq!(app.viewer.tabs.dirty_tabs().count(), 2);
+    let mut mock = eframe::Frame::_new_kittest();
+    let mut input = egui::RawInput::default();
+    let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+    viewport.events.push(egui::ViewportEvent::Close);
+    viewport.minimized = Some(true);
+    let logic = ctx.run_logic(&input, |ctx| eframe::App::logic(&mut app, ctx, &mut mock));
+    assert!(
+        logic.viewport_commands[&egui::ViewportId::ROOT].contains(&ViewportCommand::CancelClose)
+    );
+    assert!(matches!(app.pending, Some(PendingAction::Close)));
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .minimized = Some(false);
+    let mut output = ctx.run_ui(input, |ui| {
+        eframe::App::logic(&mut app, ui.ctx(), &mut mock);
+        app.show(ui);
+    });
+    output.textures_delta.clear();
+    settle_workspace(&ctx, &mut app);
+    assert_eq!(app.viewer.tabs.active(), Some(first));
+    assert!(app.dirty());
+    click_tool(&ctx, &mut app, Key::Save);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Export);
+    settle_workspace(&ctx, &mut app);
+    assert!(album.0.join("1-edited.png").is_file());
+    assert!(app.dirty() && matches!(app.pending, Some(PendingAction::Close)));
+    assert_ne!(app.viewer.tabs.active(), Some(first));
+    click_tool(&ctx, &mut app, Key::Cancel);
+    assert!(app.pending.is_none() && app.dirty());
+    app.request(&ctx, PendingAction::Close);
+    let mut out = ctx.run_ui(Default::default(), |ui| app.discard_pending(ui.ctx()));
+    out.textures_delta.clear();
+    assert!(
+        out.viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .contains(&ViewportCommand::Close)
+    );
+    assert_eq!(app.viewer.tabs.dirty_tabs().count(), 0);
+}
+
+#[test]
+fn tabs_ipc_orders_paths_reuses_existing_and_reports_limit() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    let first = app.viewer.tabs.active().unwrap();
+    let enqueue = |app: &mut Viewrs, paths: Vec<PathBuf>| {
+        app.instance.enqueue(paths).unwrap();
+        assert!(app.instance.take_focus());
+        app.poll_instance(&ctx);
+        settle_workspace(&ctx, app);
+    };
+    let second = album.0.join("2.pbm");
+    let third = album.image("3.pbm");
+    enqueue(
+        &mut app,
+        vec![
+            second.clone(),
+            third.clone(),
+            album.0.join(".").join("1.pbm"),
+        ],
+    );
+    assert_eq!(app.viewer.tabs.entries().len(), 3);
+    assert_eq!(app.viewer.tabs.entries()[1].path, second);
+    assert_eq!(app.viewer.tabs.entries()[2].path, third);
+    assert_eq!(app.viewer.tabs.active(), Some(first));
+    app.config.external_open_mode = viewrs_core::ExternalOpenMode::ReplaceCurrent;
+    let fourth = album.image("4.pbm");
+    enqueue(
+        &mut app,
+        vec![album.0.join("missing"), fourth.clone(), third.clone()],
+    );
+    assert_eq!(app.viewer.tabs.entries().len(), 3);
+    assert_eq!(app.viewer.tabs.entries()[0].path, fourth);
+    app.config.external_open_mode = viewrs_core::ExternalOpenMode::NewTab;
+    enqueue(
+        &mut app,
+        (5..=18).map(|i| album.image(&format!("{i}.pbm"))).collect(),
+    );
+    assert_eq!(app.viewer.tabs.entries().len(), viewrs_core::MAX_TABS);
+    assert_eq!(app.viewer.error, Some(Key::TabLimit));
+    enqueue(&mut app, vec![third.clone()]);
+    assert_eq!(app.viewer.current_image.as_ref().unwrap().path, third);
+}
+
+#[test]
+fn failed_inline_commit_keeps_draft_and_blocks_close_output_and_tab_changes() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    start_text(&ctx, &mut app);
+    let id = app.viewer.tabs.active().unwrap();
+    let edit_id = ctx.memory(|m| m.focused()).unwrap();
+    let work = app
+        .viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .working
+        .as_mut()
+        .unwrap();
+    work.history
+        .set_limits(viewrs_core::HistoryLimits::new(16, None));
+    work.history.mark_saved();
+    let before = work.history.stats();
+    let extra = "0123456789".repeat(10);
+    let mut input = egui::RawInput::default();
+    input.events.push(egui::Event::Paste(extra.clone()));
+    input
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let mut mock = eframe::Frame::_new_kittest();
+    let mut output = ctx.run_ui(input, |ui| {
+        eframe::App::logic(&mut app, ui.ctx(), &mut mock);
+        app.show(ui);
+    });
+    let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(
+        commands.contains(&ViewportCommand::CancelClose)
+            && !commands.contains(&ViewportCommand::Close)
+    );
+    output.textures_delta.clear();
+    assert!(app.annotation.editing() && !app.dirty() && app.pending.is_none());
+    assert_eq!(app.viewer.error, Some(Key::EditBudgetExceeded));
+    assert!(ctx.memory(|m| m.has_focus(edit_id)));
+    app.request(&ctx, PendingAction::NewTab(album.0.join("2.pbm")));
+    app.request(&ctx, PendingAction::CloseTab(id));
+    app.request(&ctx, PendingAction::Select(1));
+    app.open_export(&ctx);
+    app.copy_image(&ctx);
+    app.history(&ctx, false);
+    app.begin_color(&ctx);
+    app.toggle_picker(&ctx);
+    assert!(app.pending.is_none() && app.export.is_none() && !app.viewer.loading() && !app.busy());
+    assert!(
+        app.annotation.editing() && app.annotating && !app.color.open && !app.inspector.picking
+    );
+    assert_eq!(app.viewer.tabs.active(), Some(id));
+    let second = album.0.join("2.pbm");
+    let third = album.image("3.pbm");
+    app.instance
+        .enqueue(vec![second.clone(), third.clone()])
+        .unwrap();
+    assert!(app.instance.take_focus());
+    frame(&ctx, &mut app, None, false);
+    assert!(app.instance.has_paths());
+    let work = app
+        .viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .working
+        .as_mut()
+        .unwrap();
+    assert_eq!(work.history.stats(), before);
+    work.history.set_limits(Default::default());
+    frame(&ctx, &mut app, None, false);
+    assert!(app.annotation.editing() && app.instance.has_paths());
+    assert!(app.commit_text(&ctx));
+    assert!(app.dirty() && !app.annotation.editing());
+    let items = app.session().unwrap().annotations().unwrap().annotations();
+    assert!(
+        matches!(&items[0].kind,AnnotationKind::TextBox{text,..} if text==&format!("Bt+01{extra}"))
+    );
+    frame(&ctx, &mut app, None, false);
+    settle_workspace(&ctx, &mut app);
+    assert!(!app.instance.has_paths());
+    assert_eq!(app.viewer.tabs.entries()[1].path, second);
+    assert_eq!(app.viewer.tabs.entries()[2].path, third);
+}
+
+#[test]
+fn dirty_drop_resolves_directory_and_invalid_prefix_before_replacement_guard() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    let first = app.viewer.tabs.active().unwrap();
+    let first_path = album.0.join("1.pbm");
+    let second_path = album.0.join("2.pbm");
+    let drop_files = |app: &mut Viewrs, paths: Vec<PathBuf>| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                dropped_files: paths
+                    .into_iter()
+                    .map(|path| std::sync::Arc::new(Dropped(path)) as _)
+                    .collect(),
+                ..Default::default()
+            },
+            |ui| app.show(ui),
+        );
+        output.textures_delta.clear();
+        settle_workspace(&ctx, app);
+    };
+    drop_files(&mut app, vec![album.0.clone()]);
+    assert!(app.dirty() && app.pending.is_none());
+    assert_eq!(app.viewer.tabs.active(), Some(first));
+    app.request(&ctx, PendingAction::NewTab(second_path.clone()));
+    settle_workspace(&ctx, &mut app);
+    let second = app.viewer.tabs.active().unwrap();
+    app.edit(&ctx, EditRequest::Flip(viewrs_edit::FlipAxis::Horizontal));
+    settle_job(&ctx, &mut app);
+    drop_files(&mut app, vec![album.0.join("missing"), first_path]);
+    assert_eq!(app.viewer.tabs.active(), Some(first));
+    assert!(app.dirty() && app.pending.is_none());
+    assert_eq!(app.viewer.tabs.dirty_tabs().count(), 2);
+    drop_files(&mut app, vec![second_path]);
+    assert_eq!(app.viewer.tabs.active(), Some(second));
+    assert!(app.dirty() && app.pending.is_none());
+    drop_files(&mut app, vec![album.0.clone()]);
+    assert_eq!(app.viewer.tabs.active(), Some(first));
+    assert!(app.dirty() && app.pending.is_none());
+    drop_files(&mut app, vec![album.image("3.pbm")]);
+    assert!(matches!(app.pending, Some(PendingAction::Replace(_))));
+    assert!(app.dirty());
 }

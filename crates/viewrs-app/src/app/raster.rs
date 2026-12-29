@@ -20,7 +20,7 @@ struct Request {
 }
 
 pub(super) struct Raster {
-    limits: DecodeLimits,
+    pub(super) limits: DecodeLimits,
     generation: u64,
     active: Option<CancelToken>,
     requests: mpsc::Sender<Option<Request>>,

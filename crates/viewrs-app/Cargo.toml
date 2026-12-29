@@ -23,6 +23,8 @@ ureq.workspace = true
 interprocess.workspace = true
 arboard.workspace = true
 rfd.workspace = true
+trash.workspace = true
+windows.workspace = true
 
 [lints]
 workspace = true

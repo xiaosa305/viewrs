@@ -1,7 +1,7 @@
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
-    sync::Arc,
+    sync::{Arc, mpsc},
 };
 
 use eframe::egui::{self, Color32, Rect, TextureHandle, pos2, vec2};
@@ -10,6 +10,7 @@ use viewrs_codec::{
 };
 use viewrs_core::{DirectoryIndex, Language};
 
+use super::gallery::GRID_TEXTURE_CAPACITY;
 use crate::i18n::{Key, text};
 
 const CAPACITY: usize = 64;
@@ -22,8 +23,19 @@ fn visible(viewport: Rect, stride: f32, count: usize) -> Range<usize> {
     first..end
 }
 
-fn requested(range: &Range<usize>, count: usize) -> Range<usize> {
-    range.start.saturating_sub(PREFETCH)..count.min(range.end.saturating_add(PREFETCH))
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Strip,
+    Grid,
+}
+
+impl View {
+    fn limits(self) -> (usize, u32) {
+        match self {
+            Self::Strip => (CAPACITY, 144),
+            Self::Grid => (GRID_TEXTURE_CAPACITY, 256),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -40,18 +52,21 @@ impl Textures {
         true
     }
 
-    fn insert(&mut self, index: usize, texture: TextureHandle) {
-        if self.0.len() == CAPACITY {
+    fn insert(&mut self, index: usize, capacity: usize, load: impl FnOnce() -> TextureHandle) {
+        if self.0.len() >= capacity {
             self.0.pop_front();
         }
-        self.0.push_back((index, texture));
+        self.0.push_back((index, load()));
     }
 }
 
 pub(super) struct Filmstrip {
     pub(super) expanded: bool,
-    pool: ThumbnailPool,
+    pool: Arc<ThumbnailPool>,
+    replacement: Option<mpsc::Receiver<Result<ThumbnailPool, DecodeError>>>,
+    stale: bool,
     generation: Option<u64>,
+    view: View,
     current: Option<usize>,
     pending: HashMap<DecodeRequestId, (usize, CancelToken)>,
     failed: HashSet<usize>,
@@ -59,15 +74,21 @@ pub(super) struct Filmstrip {
 }
 
 impl Filmstrip {
-    pub(super) fn new(ctx: egui::Context) -> Result<Self, DecodeError> {
-        let pool = ThumbnailPool::new_with_on_event(
+    fn new_pool(ctx: egui::Context) -> Result<ThumbnailPool, DecodeError> {
+        ThumbnailPool::new_with_on_event(
             Default::default(),
             Some(Arc::new(move || ctx.request_repaint())),
-        )?;
+        )
+    }
+
+    pub(super) fn new(ctx: egui::Context) -> Result<Self, DecodeError> {
         Ok(Self {
             expanded: false,
-            pool,
+            pool: Arc::new(Self::new_pool(ctx)?),
+            replacement: None,
+            stale: false,
             generation: None,
+            view: View::Strip,
             current: None,
             pending: HashMap::new(),
             failed: HashSet::new(),
@@ -75,13 +96,93 @@ impl Filmstrip {
         })
     }
 
-    fn clear(&mut self) {
+    pub(super) fn resetting(&self) -> bool {
+        self.replacement.is_some()
+    }
+
+    pub(super) fn reset_pool(&mut self, ctx: &egui::Context) -> Result<(), Key> {
+        self.clear();
+        if self.resetting() {
+            return Ok(());
+        }
+        self.stale = true;
+        let old = self.pool.clone();
+        let ctx = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("viewrs-thumbnail-reset".into())
+            .spawn(move || {
+                old.shutdown();
+                let _ = tx.send(Self::new_pool(ctx.clone()));
+                ctx.request_repaint();
+            })
+            .map_err(|_| Key::ThumbnailFailed)?;
+        self.replacement = Some(rx);
+        Ok(())
+    }
+
+    pub(super) fn poll_reset(&mut self, ctx: &egui::Context) -> Result<(), Key> {
+        let Some(rx) = &self.replacement else {
+            return Ok(());
+        };
+        let result = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(40));
+                return Ok(());
+            }
+            result => result,
+        };
+        self.replacement = None;
+        self.pool = Arc::new(
+            result
+                .ok()
+                .and_then(Result::ok)
+                .ok_or(Key::ThumbnailFailed)?,
+        );
+        self.stale = false;
+        Ok(())
+    }
+
+    pub(super) fn clear(&mut self) {
         for (_, (_, cancel)) in self.pending.drain() {
             cancel.cancel();
         }
+        self.generation = None;
         self.current = None;
         self.textures.0.clear();
         self.failed.clear();
+    }
+
+    fn prepare(&mut self, generation: u64, view: View) {
+        if self.generation != Some(generation) || self.view != view {
+            self.clear();
+            self.generation = Some(generation);
+            self.view = view;
+        }
+    }
+
+    pub(super) fn update_grid(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &DirectoryIndex,
+        generation: u64,
+        range: Range<usize>,
+        columns: usize,
+    ) {
+        self.prepare(generation, View::Grid);
+        self.update(ctx, dir, range, 2 * columns);
+    }
+
+    pub(super) fn texture(&self, index: usize) -> Option<&TextureHandle> {
+        self.textures
+            .0
+            .iter()
+            .find(|(i, _)| *i == index)
+            .map(|(_, texture)| texture)
+    }
+
+    pub(super) fn failed(&self, index: usize) -> bool {
+        self.failed.contains(&index)
     }
 
     pub(super) fn show(
@@ -98,10 +199,7 @@ impl Filmstrip {
             while self.pool.try_recv().is_some() {}
             return None;
         };
-        if self.generation != Some(generation) {
-            self.clear();
-            self.generation = Some(generation);
-        }
+        self.prepare(generation, View::Strip);
         let height = (ui.available_height() - 62.0).clamp(18.0, HEIGHT);
         egui::Panel::bottom("filmstrip")
             .resizable(false)
@@ -124,7 +222,7 @@ impl Filmstrip {
                     .show_viewport(ui, |ui, viewport| {
                         ui.set_min_size(vec2(stride * dir.len() as f32, height));
                         let range = visible(viewport, stride, dir.len());
-                        self.update(ui.ctx(), dir, range.clone());
+                        self.update(ui.ctx(), dir, range.clone(), PREFETCH);
                         let mut clicked = None;
                         for index in range {
                             let origin = ui.min_rect().min + vec2(index as f32 * stride, 0.0);
@@ -150,9 +248,7 @@ impl Filmstrip {
                             });
                             let visuals = ui.style().interact_selectable(&response, selected);
                             ui.painter().rect_filled(rect, 3.0, visuals.bg_fill);
-                            if let Some((_, texture)) =
-                                self.textures.0.iter().find(|(i, _)| *i == index)
-                            {
+                            if let Some(texture) = self.texture(index) {
                                 let size = texture.resolution_vec2();
                                 let scale = ((rect.width() - 6.0) / size.x)
                                     .min((rect.height() - 6.0) / size.y);
@@ -179,8 +275,20 @@ impl Filmstrip {
             .inner
     }
 
-    fn update(&mut self, ctx: &egui::Context, dir: &DirectoryIndex, range: Range<usize>) {
-        let window = requested(&range, dir.len());
+    fn update(
+        &mut self,
+        ctx: &egui::Context,
+        dir: &DirectoryIndex,
+        range: Range<usize>,
+        margin: usize,
+    ) {
+        if self.stale {
+            return;
+        }
+        let (capacity, edge) = self.view.limits();
+        let window =
+            range.start.saturating_sub(margin)..dir.len().min(range.end.saturating_add(margin));
+        debug_assert!(window.len() <= capacity);
         self.pending.retain(|_, (index, cancel)| {
             if window.contains(index) {
                 true
@@ -197,14 +305,16 @@ impl Filmstrip {
             let Some((index, _)) = self.pending.remove(&event.request_id) else {
                 continue;
             };
+            if event.max_edge != edge || dir.entries().get(index) != Some(&event.path) {
+                continue;
+            }
             match event.result {
                 Ok(pixels) => {
                     let size = [pixels.width() as usize, pixels.height() as usize];
                     let image = egui::ColorImage::from_rgba_unmultiplied(size, pixels.as_bytes());
-                    self.textures.insert(
-                        index,
-                        ctx.load_texture("thumbnail", image, egui::TextureOptions::LINEAR),
-                    );
+                    self.textures.insert(index, capacity, || {
+                        ctx.load_texture("thumbnail", image, egui::TextureOptions::LINEAR)
+                    });
                 }
                 Err(_) => {
                     self.failed.insert(index);
@@ -214,7 +324,7 @@ impl Filmstrip {
         let before = (window.start..range.start).rev();
         let after = range.end..window.end;
         for index in range.chain(before).chain(after) {
-            if self.textures.0.iter().any(|(i, _)| *i == index)
+            if self.texture(index).is_some()
                 || self.failed.contains(&index)
                 || self.pending.values().any(|(i, _)| *i == index)
             {
@@ -223,7 +333,7 @@ impl Filmstrip {
             let cancel = CancelToken::new();
             match self
                 .pool
-                .submit(dir.entries()[index].clone(), 144, cancel.clone())
+                .submit(dir.entries()[index].clone(), edge, cancel.clone())
             {
                 Ok(id) => {
                     self.pending.insert(id, (index, cancel));
@@ -243,6 +353,45 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn file_change_retires_thumbnail_cache_even_if_size_and_timestamp_match() {
+        use std::{
+            fs,
+            time::{Duration, Instant},
+        };
+        let ctx = egui::Context::default();
+        let mut strip = Filmstrip::new(ctx.clone()).unwrap();
+        let album = crate::app::tests::Album::new();
+        let path = album.image("1.pbm");
+        let timestamp = fs::metadata(&path).unwrap().modified().unwrap();
+        let read = |strip: &Filmstrip| {
+            strip
+                .pool
+                .submit(path.clone(), 144, CancelToken::new())
+                .unwrap();
+            strip.pool.recv().unwrap()
+        };
+        let before = read(&strip).result.unwrap();
+        assert!(read(&strip).from_cache);
+        fs::write(&path, b"P1\n1 1\n1\n").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(timestamp)
+            .unwrap();
+        strip.reset_pool(&ctx).unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        while strip.resetting() {
+            strip.poll_reset(&ctx).unwrap();
+            assert!(Instant::now() < end);
+            std::thread::yield_now();
+        }
+        let after = read(&strip);
+        assert!(!after.from_cache);
+        assert_ne!(before.as_bytes(), after.result.unwrap().as_bytes());
+    }
+
+    #[test]
     fn viewport_requests_only_visible_and_eight_neighbors_and_cancels_old_work() {
         let ctx = egui::Context::default();
         let dir = DirectoryIndex::from_paths(
@@ -253,7 +402,7 @@ mod tests {
         let viewport = Rect::from_min_size(pos2(761.0, 0.0), vec2(304.0, HEIGHT));
         let range = visible(viewport, 76.0, dir.len());
         assert_eq!(range, 10..15);
-        strip.update(&ctx, &dir, range);
+        strip.update(&ctx, &dir, range, PREFETCH);
         let mut indices: Vec<_> = strip.pending.values().map(|(i, _)| *i).collect();
         indices.sort_unstable();
         assert_eq!(indices, (2..23).collect::<Vec<_>>());
@@ -262,7 +411,7 @@ mod tests {
             .values()
             .map(|(_, token)| token.clone())
             .collect();
-        strip.update(&ctx, &dir, 197..200);
+        strip.update(&ctx, &dir, 197..200, PREFETCH);
         assert!(tokens.iter().all(CancelToken::is_cancelled));
         assert_eq!(strip.pending.len(), 11);
         assert!(strip.pending.values().all(|(i, _)| (189..200).contains(i)));
@@ -282,10 +431,10 @@ mod tests {
             )
         };
         for i in 0..CAPACITY {
-            strip.textures.insert(i, texture());
+            strip.textures.insert(i, CAPACITY, texture);
         }
         assert!(strip.textures.touch(0));
-        strip.textures.insert(CAPACITY, texture());
+        strip.textures.insert(CAPACITY, CAPACITY, texture);
         assert_eq!(strip.textures.0.len(), CAPACITY);
         assert!(!strip.textures.touch(1));
         assert!(strip.textures.touch(0));
@@ -300,3 +449,7 @@ mod tests {
         assert_eq!(strip.current, Some(0));
     }
 }
+
+#[cfg(test)]
+#[path = "filmstrip/grid_tests.rs"]
+mod grid_tests;

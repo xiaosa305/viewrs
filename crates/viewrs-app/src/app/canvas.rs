@@ -60,7 +60,7 @@ struct Drag {
 }
 
 impl View {
-    fn fit(image: ImageSize, viewport: ViewportSize, ppp: f64) -> Option<Self> {
+    pub(super) fn fit(image: ImageSize, viewport: ViewportSize, ppp: f64) -> Option<Self> {
         let limits = ZoomLimits::default();
         let mut transform =
             ViewportTransform::fit(image, viewport, FitMode::ShrinkToFit, limits).ok()?;
@@ -76,7 +76,7 @@ impl View {
         })
     }
 
-    fn resize(&mut self, image: ImageSize, viewport: ViewportSize, ppp: f64) {
+    pub(super) fn resize(&mut self, image: ImageSize, viewport: ViewportSize, ppp: f64) {
         if self.viewport == viewport && self.ppp == ppp {
             return;
         }
@@ -128,7 +128,12 @@ impl View {
         }
     }
 
-    fn interact(
+    pub(super) fn sync(&mut self, transform: ViewportTransform) {
+        self.transform = transform;
+        self.mode = Mode::Free;
+    }
+
+    pub(super) fn interact(
         &mut self,
         response: &egui::Response,
         image: ImageSize,
@@ -259,6 +264,10 @@ pub(super) struct Canvas {
 }
 
 impl Canvas {
+    pub(super) fn release_checker(&mut self) {
+        self.checker = None;
+    }
+
     pub fn rebase(&mut self, old: ImageSize, new: ImageSize) {
         if old == new {
             return;

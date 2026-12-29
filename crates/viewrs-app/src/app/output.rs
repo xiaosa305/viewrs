@@ -34,7 +34,9 @@ impl Viewrs {
             self.defer_snapshot(ctx, super::media::SnapshotAction::Export(strip_only));
             return;
         }
-        self.commit_text(ctx);
+        if !self.commit_text(ctx) {
+            return;
+        }
         self.annotation.cancel_drag();
         self.pixel.cancel_drag();
         if let Some(image) = &self.viewer.current_image {
@@ -60,7 +62,9 @@ impl Viewrs {
             self.defer_snapshot(ctx, super::media::SnapshotAction::Copy);
             return;
         }
-        self.commit_text(ctx);
+        if !self.commit_text(ctx) {
+            return;
+        }
         self.annotation.cancel_drag();
         self.pixel.cancel_drag();
         self.start_output(ctx, Job::Copy(annotation_fonts(ctx).raster.clone()));
@@ -170,7 +174,11 @@ impl Viewrs {
                 }
             }
             Ok(JobOutput::Copied) => self.success(ctx, Key::Copied),
-            Ok(JobOutput::Saved { outcome, .. }) => {
+            Ok(JobOutput::Saved { outcome, original }) => {
+                if original && let Some(super::PendingAction::File(_, stamp)) = &mut self.pending {
+                    // A confirmed overwrite replaced the source. Prepare must take a fresh identity.
+                    *stamp = None;
+                }
                 self.export = None;
                 self.success(ctx, exif_message(outcome.exif_status));
             }
