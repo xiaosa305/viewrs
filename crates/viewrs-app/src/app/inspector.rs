@@ -175,6 +175,12 @@ pub(super) struct Inspector {
 }
 
 impl Inspector {
+    pub(super) fn release_image(&mut self, ctx: &egui::Context) {
+        self.picking = false;
+        self.histogram.update(ctx, None);
+        self.exif.update(ctx, None);
+    }
+
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,

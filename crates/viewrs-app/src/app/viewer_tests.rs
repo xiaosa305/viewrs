@@ -109,7 +109,7 @@ fn stale_events_are_ignored_and_preloading_waits_for_both_results() {
         let stale_id = stale.request_id();
         viewer.open(vec![path.clone()]);
         assert!(old.is_cancelled());
-        viewer.handle_open(old_gen, OpenEvent::Failed(Key::Missing));
+        viewer.handle_open(old_gen, OpenEvent::Failed(Key::Missing, vec![]));
         assert_eq!(viewer.error, None);
         let generation = viewer.open_gen;
         viewer.handle_open(generation, OpenEvent::TargetFile(path.clone()));

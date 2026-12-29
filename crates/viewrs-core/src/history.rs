@@ -162,6 +162,15 @@ impl<C> CommandStack<C> {
         self.current_bytes
     }
 
+    /// 新建分支时会保留的撤销记录字节数，不含即将被截断的重做记录。
+    pub fn undo_bytes(&self) -> usize {
+        self.entries
+            .iter()
+            .take(self.cursor)
+            .map(|entry| entry.accounted_bytes)
+            .sum()
+    }
+
     /// 修订号仅用于当前历史。编号耗尽时会按顺序重编号所有可达状态。
     pub fn current_revision(&self) -> u64 {
         if self.can_undo() {

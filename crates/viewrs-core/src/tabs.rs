@@ -31,15 +31,29 @@ impl TabManager {
         self.active
     }
 
-    pub fn open(&mut self, path: &Path) -> Result<TabId, TabLimitReached> {
+    pub fn find(&self, path: &Path) -> Option<TabId> {
         let key = path_key(path);
-        if let Some(entry) = self
-            .entries
+        self.entries
             .iter()
             .find(|entry| path_key(&entry.path) == key)
-        {
-            self.active = Some(entry.id);
-            return Ok(entry.id);
+            .map(|entry| entry.id)
+    }
+
+    pub fn replace_path(&mut self, id: TabId, path: &Path) -> bool {
+        let Some(index) = self.index(id) else {
+            return false;
+        };
+        if self.find(path).is_some_and(|other| other != id) {
+            return false;
+        }
+        self.entries[index].path = path.into();
+        true
+    }
+
+    pub fn open(&mut self, path: &Path) -> Result<TabId, TabLimitReached> {
+        if let Some(id) = self.find(path) {
+            self.active = Some(id);
+            return Ok(id);
         }
         if self.entries.len() == MAX_TABS {
             return Err(TabLimitReached);
@@ -129,6 +143,10 @@ mod tests {
         assert_eq!(tabs.open(Path::new("0")), Ok(first));
         assert_eq!(tabs.active(), Some(first));
         assert_eq!(tabs.entries().len(), MAX_TABS);
+        assert!(!tabs.replace_path(first, Path::new("1")));
+        assert!(tabs.replace_path(first, Path::new("next")));
+        assert_eq!(tabs.find(Path::new("next")), Some(first));
+        assert_eq!(tabs.find(Path::new("0")), None);
     }
 
     #[test]

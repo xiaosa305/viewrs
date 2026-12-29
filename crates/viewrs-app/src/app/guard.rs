@@ -1,25 +1,55 @@
-use super::{InputKey, Key, PathBuf, ViewportCommand, Viewrs, egui, text};
+use super::{InputKey, Key, PathBuf, ViewportCommand, Viewrs, egui, text, viewer::OpenMode};
+use viewrs_core::TabId;
 
 pub(super) enum PendingAction {
     Open(Vec<PathBuf>),
+    Replace(Vec<PathBuf>),
+    NewTab(PathBuf),
+    Activate(TabId),
+    CloseTab(TabId),
     Navigate(InputKey),
     Select(usize),
     Close,
 }
 
 impl Viewrs {
-    pub(super) fn request(&mut self, ctx: &egui::Context, action: PendingAction) {
-        if self.pending.is_some() {
+    pub(super) fn request(&mut self, ctx: &egui::Context, mut action: PendingAction) {
+        if self.pending.is_some() || self.workspace.picking() {
             return;
         }
-        if let PendingAction::Navigate(key) = action
-            && self.viewer.navigation_target(key).is_none()
+        let target = match &action {
+            PendingAction::Navigate(key) => {
+                let Some(index) = self.viewer.navigation_target(*key) else {
+                    return;
+                };
+                self.viewer
+                    .directory()
+                    .and_then(|dir| dir.entries().get(index))
+            }
+            PendingAction::Select(index) => {
+                if !self.viewer.selectable(*index) {
+                    return;
+                }
+                self.viewer
+                    .directory()
+                    .and_then(|dir| dir.entries().get(*index))
+            }
+            PendingAction::NewTab(path) => Some(path),
+            _ => None,
+        };
+        if let Some(id) = target.and_then(|path| self.viewer.tabs.find(path))
+            && !(matches!(
+                action,
+                PendingAction::Navigate(_) | PendingAction::Select(_)
+            ) && Some(id) == self.viewer.tabs.active())
         {
-            return;
+            action = PendingAction::Activate(id);
         }
-        if let PendingAction::Select(index) = action
-            && !self.viewer.selectable(index)
+        if let PendingAction::CloseTab(id) = action
+            && self.viewer.tabs.active() != Some(id)
+            && !self.viewer.tabs.dirty_tabs().any(|tab| tab.id == id)
         {
+            self.close_tab(ctx, id);
             return;
         }
         if self.color.open {
@@ -27,24 +57,70 @@ impl Viewrs {
             return;
         }
         self.cancel_snapshot();
-        self.commit_text(ctx);
+        if !self.commit_text(ctx) {
+            return;
+        }
         self.annotation.cancel_drag();
         if let Some(session) = self.session() {
             session.worker.cancel();
+        }
+        if (self.dirty() || matches!(action, PendingAction::Close | PendingAction::CloseTab(_)))
+            && self.viewer.current_image.is_some()
+        {
+            self.viewer.cancel_pending();
         }
         self.pending = Some(action);
         self.resume_pending(ctx);
     }
 
     pub(super) fn resume_pending(&mut self, ctx: &egui::Context) {
-        if self.busy() || self.dirty() || self.export.is_some() {
+        if self.busy() || self.export.is_some() || self.pending.is_none() {
             return;
         }
+        self.sync_dirty();
+        let target = match self.pending {
+            Some(PendingAction::CloseTab(id)) => Some(id),
+            Some(PendingAction::Close) if !self.dirty() => {
+                self.viewer.tabs.dirty_tabs().next().map(|tab| tab.id)
+            }
+            Some(PendingAction::Open(_) | PendingAction::Replace(_))
+                if self.session().is_none() =>
+            {
+                self.viewer.tabs.active()
+            }
+            _ => None,
+        };
+        if let Some(id) = target
+            && self.viewer.tabs.dirty_tabs().any(|tab| tab.id == id)
+            && (self.viewer.tabs.active() != Some(id) || self.session().is_none())
+        {
+            self.activate_tab(ctx, id);
+            return;
+        }
+        if self.dirty() {
+            match self.pending {
+                Some(
+                    PendingAction::Open(_) | PendingAction::NewTab(_) | PendingAction::Activate(_),
+                ) => {}
+                Some(PendingAction::CloseTab(id)) if self.viewer.tabs.active() != Some(id) => {}
+                _ => return,
+            }
+        }
         match self.pending.take() {
-            Some(PendingAction::Open(paths)) => self.viewer.open(paths),
+            Some(PendingAction::NewTab(path)) => self.viewer.open_as(vec![path], OpenMode::NewTab),
+            Some(PendingAction::Activate(id)) => self.activate_tab(ctx, id),
+            Some(PendingAction::CloseTab(id)) => self.close_tab(ctx, id),
+            Some(PendingAction::Open(paths)) if self.dirty() => {
+                self.viewer.open_as(paths, OpenMode::Resolve)
+            }
+            Some(PendingAction::Open(paths) | PendingAction::Replace(paths)) => {
+                self.viewer.open(paths)
+            }
             Some(PendingAction::Navigate(key)) => self.viewer.navigate(key),
             Some(PendingAction::Select(index)) => self.viewer.select(index),
-            Some(PendingAction::Close) if self.instance.begin_close() => {
+            Some(PendingAction::Close)
+                if self.workspace.queued.is_empty() && self.instance.begin_close() =>
+            {
                 ctx.send_viewport_cmd(ViewportCommand::Close)
             }
             Some(PendingAction::Close) => ctx.request_repaint(),
@@ -70,6 +146,9 @@ impl Viewrs {
         let label = |key| text(language, key);
         let response = egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
             ui.heading(label(Key::Unsaved));
+            if let Some(image) = &self.viewer.current_image {
+                ui.label(image.path.to_string_lossy());
+            }
             if let Some(error) = self.viewer.error {
                 ui.label(label(error));
             }

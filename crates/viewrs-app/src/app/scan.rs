@@ -20,7 +20,7 @@ pub enum OpenEvent {
     TargetFile(PathBuf),
     Directory(DirectoryIndex),
     Neighbors(Result<DirectoryIndex, Key>),
-    Failed(Key),
+    Failed(Key, Vec<PathBuf>),
 }
 
 pub struct Scanner {
@@ -77,6 +77,11 @@ fn scan(job: &Request, mut send: impl FnMut(OpenEvent)) {
         if job.cancel.is_cancelled() {
             return;
         }
+        let Ok(absolute) = std::path::absolute(path) else {
+            failure.get_or_insert(Key::ReadError);
+            continue;
+        };
+        let path = &absolute;
         let error = match fs::metadata(path) {
             Ok(meta) if meta.is_file() => {
                 send(OpenEvent::TargetFile(path.clone()));
@@ -96,7 +101,10 @@ fn scan(job: &Request, mut send: impl FnMut(OpenEvent)) {
         };
         failure.get_or_insert(error);
     }
-    send(OpenEvent::Failed(failure.unwrap_or(Key::Missing)));
+    send(OpenEvent::Failed(
+        failure.unwrap_or(Key::Missing),
+        job.paths.clone(),
+    ));
 }
 
 fn index(

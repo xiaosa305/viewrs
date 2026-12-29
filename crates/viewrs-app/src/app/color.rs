@@ -155,6 +155,9 @@ impl Viewrs {
             return;
         }
         self.set_annotating(ctx, false);
+        if self.annotation.editing() {
+            return;
+        }
         self.inspector.picking = false;
         self.freeze_media();
         self.color.open = true;
@@ -203,6 +206,7 @@ impl Viewrs {
             return;
         }
         self.color.cancel();
+        self.refresh_edit_budget();
         if let Some(image) = &mut self.viewer.current_image {
             self.viewer.error = image
                 .session

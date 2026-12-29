@@ -6,6 +6,7 @@ use viewrs_codec::{DecodedMedia, ImageFormat};
 use viewrs_core::{CancelToken, Command, CommandStack, ImageSize, RgbaBuffer};
 use viewrs_edit::{EditCommand, EditError};
 
+use super::budget::{self, ChangeBudget};
 use super::worker::{Job, JobOutput, Worker};
 use crate::i18n::Key;
 
@@ -13,6 +14,7 @@ pub(super) struct DocumentState {
     pub pixels: Arc<RgbaBuffer>,
     pub annotations: AnnotationDocument,
     pub cancel: CancelToken,
+    pub budget: ChangeBudget,
 }
 
 pub(super) enum DocumentCommand {
@@ -26,6 +28,8 @@ pub(super) enum DocumentCommand {
 
 impl DocumentCommand {
     fn transition(&mut self, state: &mut DocumentState, apply: bool) -> Result<(), Key> {
+        let bytes = self.estimated_bytes();
+        let budget = state.budget.for_command(bytes)?;
         let run_edit = |edit: &mut EditCommand, pixels: &mut RgbaBuffer| {
             if apply {
                 edit.apply_with_cancel(pixels, &state.cancel)
@@ -50,12 +54,41 @@ impl DocumentCommand {
                 .map_err(|_| Key::EditFailed)
             };
         match self {
-            Self::Edit(edit) => run_edit(edit, Arc::make_mut(&mut state.pixels)),
-            Self::Annotate(annotate) => run_annotation(annotate, &mut state.annotations, apply),
+            Self::Edit(edit) => {
+                // 局部补丁和同尺寸调色在交换前后的总字节数不变。
+                budget.check(state, bytes, bytes)?;
+                run_edit(edit, Arc::make_mut(&mut state.pixels))
+            }
+            Self::Annotate(annotate) => {
+                // 单次标注至多新增一个对象。仅在接近限额时试算精确结果。
+                if budget.fits_annotation(state, bytes) {
+                    return run_annotation(annotate, &mut state.annotations, apply);
+                }
+                let previous = state.annotations.clone();
+                run_annotation(annotate, &mut state.annotations, apply)?;
+                let stored = annotate.estimated_bytes();
+                if let Err(error) = budget.check(state, stored, stored) {
+                    run_annotation(annotate, &mut state.annotations, !apply)?;
+                    state.annotations = previous;
+                    return Err(error);
+                }
+                Ok(())
+            }
             Self::GeometryAndAnnotate { edit, annotate } => {
                 // 几何命令只使用 replace_all。先交换标注快照，像素失败时反向交换无需再次分配。
                 run_annotation(annotate, &mut state.annotations, apply)?;
-                if let Err(error) = run_edit(edit, Arc::make_mut(&mut state.pixels)) {
+                // 裁剪与缩放交换工作像素和命令缓冲区，转翻不持有像素。
+                let next = edit.estimated_bytes();
+                let snapshot = annotate.estimated_bytes();
+                let stored = if next == 0 {
+                    snapshot
+                } else {
+                    snapshot.saturating_add(state.pixels.byte_size())
+                };
+                let result = budget
+                    .check(state, snapshot.saturating_add(next), stored)
+                    .and_then(|()| run_edit(edit, Arc::make_mut(&mut state.pixels)));
+                if let Err(error) = result {
                     run_annotation(annotate, &mut state.annotations, !apply)?;
                     return Err(error);
                 }
@@ -106,6 +139,7 @@ impl WorkingDocument {
                 pixels: Arc::new(source.clone()),
                 annotations: AnnotationDocument::default(),
                 cancel: CancelToken::new(),
+                budget: ChangeBudget::default(),
             },
             history: CommandStack::default(),
         }
@@ -152,6 +186,10 @@ impl Snapshot {
 
     pub fn as_rgba_buffer(&self) -> Result<&RgbaBuffer, Key> {
         Self::pixels(&self.media, self.frame, self.raster.as_ref())
+    }
+
+    pub fn raster_bytes(&self) -> usize {
+        self.raster.as_ref().map_or(0, RgbaBuffer::byte_size)
     }
 
     pub fn size(&self) -> ImageSize {
@@ -210,6 +248,7 @@ pub(super) struct EditSession {
     pub original: egui::TextureHandle,
     pub working: Option<WorkingDocument>,
     pub worker: Worker,
+    pub work_limit: usize,
     dirty_before_job: bool,
     preview: Option<AnnotationDocument>,
 }
@@ -219,6 +258,7 @@ impl EditSession {
         let texture = load_texture(ctx, pixels);
         let source = Arc::new(source);
         Self {
+            work_limit: budget::available(&source, std::iter::empty()),
             size: source.size(),
             exif_removed: false,
             source,
@@ -229,6 +269,31 @@ impl EditSession {
             dirty_before_job: false,
             preview: None,
         }
+    }
+
+    pub fn restore(
+        ctx: &egui::Context,
+        source: Arc<Snapshot>,
+        work: WorkingDocument,
+        original: egui::ColorImage,
+        edited: egui::ColorImage,
+    ) -> Self {
+        Self {
+            work_limit: budget::available(&source, std::iter::empty()),
+            size: work.state.pixels.size(),
+            exif_removed: false,
+            source,
+            original: load_texture(ctx, original),
+            texture: load_texture(ctx, edited),
+            working: Some(work),
+            worker: Worker::default(),
+            dirty_before_job: false,
+            preview: None,
+        }
+    }
+
+    pub fn has_edits(&self) -> bool {
+        self.is_dirty() || self.can_undo() || self.can_redo()
     }
 
     pub fn committed(&self) -> CommittedPixels {
@@ -286,6 +351,12 @@ impl EditSession {
     }
 
     pub fn start(&mut self, ctx: &egui::Context, mut job: Job) -> Result<(), Key> {
+        if matches!(job, Job::Edit(_) | Job::Prepare)
+            && self.working.is_none()
+            && self.source.as_rgba_buffer()?.byte_size() > self.work_limit
+        {
+            return Err(Key::EditBudgetExceeded);
+        }
         if self.exif_removed
             && let Job::Export { request, .. } = &mut job
         {
@@ -296,8 +367,13 @@ impl EditSession {
             .working
             .as_ref()
             .map(|work| work.state.annotations.clone());
-        self.worker
-            .start(ctx.clone(), self.source.clone(), &mut self.working, job)?;
+        self.worker.start(
+            ctx.clone(),
+            self.source.clone(),
+            &mut self.working,
+            job,
+            self.work_limit,
+        )?;
         self.preview = preview;
         Ok(())
     }

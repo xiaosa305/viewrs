@@ -23,6 +23,7 @@ pub trait Platform {
     fn fetch_latest_release() -> io::Result<Vec<u8>>;
     fn open_external_url(url: &str) -> io::Result<()>;
     fn chinese_font(labels: &[&str]) -> Option<FontData>;
+    fn pick_open_path() -> Option<PathBuf>;
     fn pick_save_path(suggested: &Path, extension: &str) -> Option<PathBuf>;
     fn copy_text_to_clipboard(text: &str) -> io::Result<()>;
     fn copy_rgba_to_clipboard(pixels: &RgbaBuffer) -> io::Result<()>;
@@ -95,6 +96,11 @@ impl Instance {
     pub(crate) fn take_focus(&self) -> bool {
         let mut inbox = self.lock();
         std::mem::take(&mut inbox.focus)
+    }
+
+    pub(crate) fn has_paths(&self) -> bool {
+        let inbox = self.lock();
+        !inbox.focus && !inbox.requests.is_empty()
     }
 
     pub(crate) fn next_paths(&self) -> Option<Vec<PathBuf>> {

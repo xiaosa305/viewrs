@@ -36,6 +36,9 @@ impl Platform for System {
         None
     }
 
+    fn pick_open_path() -> Option<PathBuf> {
+        None
+    }
     fn pick_save_path(_suggested: &Path, _extension: &str) -> Option<PathBuf> {
         None
     }

@@ -1,11 +1,21 @@
 use std::{path::PathBuf, sync::Arc};
 
+use super::guard::PendingAction;
 use eframe::egui::{self, Key as InputKey};
 use viewrs_codec::{
     CancelToken, DecodeError, DecodePool, DecodePoolConfig, DecodeRequestId, DecodedMedia,
     MediaDecodeEvent,
 };
-use viewrs_core::{DirectoryIndex, WrapMode};
+use viewrs_core::{DirectoryIndex, MAX_TABS, TabId, TabManager, WrapMode};
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum OpenMode {
+    #[default]
+    Replace,
+    NewTab,
+    Resolve,
+    Restore(usize),
+}
 
 use super::document::EditSession;
 use super::scan::{self, OpenEvent, Scanner};
@@ -15,13 +25,17 @@ use crate::i18n::Key;
 pub(super) struct LoadedImage {
     pub path: PathBuf,
     pub session: EditSession,
-    directory: Option<DirectoryIndex>,
+    pub directory: Option<DirectoryIndex>,
     pub playback: Playback,
     pub frozen: bool,
     pub committed: bool,
 }
 
 pub(super) struct Viewer {
+    pub tabs: TabManager,
+    pub route: Option<PendingAction>,
+    pub previous: Option<(TabId, LoadedImage)>,
+    mode: OpenMode,
     pub current_image: Option<LoadedImage>,
     pub error: Option<Key>,
     pub raster: Raster,
@@ -50,6 +64,10 @@ impl Viewer {
         config.limits.max_width = config.limits.max_width.min(max_dimension);
         config.limits.max_height = config.limits.max_height.min(max_dimension);
         Ok(Self {
+            tabs: Default::default(),
+            route: None,
+            previous: None,
+            mode: Default::default(),
             current_image: None,
             error: None,
             raster: Raster::new(config.limits, wake.clone())?,
@@ -84,7 +102,9 @@ impl Viewer {
         self.active_decode.is_some() || self.scan_cancel.is_some()
     }
 
-    fn cancel_pending(&mut self) {
+    pub fn cancel_pending(&mut self) {
+        self.mode = OpenMode::Replace;
+        self.route = None;
         self.decode_pool.cancel_current();
         self.raster.cancel();
         self.opening = None;
@@ -100,7 +120,22 @@ impl Viewer {
     }
 
     pub fn open(&mut self, paths: Vec<PathBuf>) {
+        self.open_as(paths, OpenMode::Replace);
+    }
+
+    pub fn reopening(&self) -> bool {
+        matches!(self.mode, OpenMode::Restore(_))
+    }
+
+    pub fn reopen(&mut self, path: PathBuf, frame: usize) {
         self.cancel_pending();
+        self.mode = OpenMode::Restore(frame);
+        self.active_decode = Some(self.decode_pool.request_current_media(path));
+    }
+
+    pub fn open_as(&mut self, paths: Vec<PathBuf>, mode: OpenMode) {
+        self.cancel_pending();
+        self.mode = mode;
         self.open_gen = self.open_gen.wrapping_add(1);
         let cancel = CancelToken::new();
         match self.scanner.start(scan::Request {
@@ -164,7 +199,7 @@ impl Viewer {
         self.active_decode = Some(self.decode_pool.request_current_media(path));
     }
 
-    fn preload(&mut self) {
+    pub fn preload(&mut self) {
         let Some(directory) = self
             .current_image
             .as_ref()
@@ -209,17 +244,42 @@ impl Viewer {
         false
     }
 
+    fn route_open(&mut self, path: &std::path::Path) -> bool {
+        if self.reopening() {
+            return false;
+        }
+        if let Some(id) = self.tabs.find(path) {
+            self.cancel_pending();
+            self.route = Some(PendingAction::Activate(id));
+        } else if self.mode == OpenMode::Resolve {
+            self.cancel_pending();
+            self.route = Some(PendingAction::Replace(vec![path.to_owned()]));
+        } else if self.mode == OpenMode::NewTab && self.tabs.entries().len() == MAX_TABS {
+            self.cancel_pending();
+            self.error = Some(Key::TabLimit);
+        } else {
+            return false;
+        }
+        true
+    }
+
     fn handle_open(&mut self, generation: u64, event: OpenEvent) {
         if generation != self.open_gen || self.scan_cancel.is_none() {
             return;
         }
         match event {
             OpenEvent::TargetFile(path) => {
+                if self.route_open(&path) {
+                    return;
+                }
                 self.active_decode = Some(self.decode_pool.request_current_media(path));
             }
             OpenEvent::Directory(directory) => {
                 self.scan_cancel = None;
                 if let Some(path) = directory.current() {
+                    if self.route_open(path) {
+                        return;
+                    }
                     self.active_decode =
                         Some(self.decode_pool.request_current_media(path.to_owned()));
                     self.pending_directory = Some(Ok(directory));
@@ -236,8 +296,11 @@ impl Viewer {
                     self.attach_directory(result);
                 }
             }
-            OpenEvent::Failed(error) => {
+            OpenEvent::Failed(error, paths) => {
                 self.scan_cancel = None;
+                if self.mode == OpenMode::Resolve {
+                    self.route = Some(PendingAction::Replace(paths));
+                }
                 self.error = Some(error);
             }
         }
@@ -265,7 +328,15 @@ impl Viewer {
                     DecodedMedia::Vector(svg) => Some(self.raster.target(svg.size(), 1.)),
                     _ => None,
                 };
-                match self.raster.start(media, size, 0) {
+                let frame = match (self.mode, media.as_ref()) {
+                    (OpenMode::Restore(index), DecodedMedia::Animated(animation))
+                        if index < animation.frames.len() =>
+                    {
+                        index
+                    }
+                    _ => 0,
+                };
+                match self.raster.start(media, size, frame) {
                     Ok(()) => self.opening = Some(path),
                     Err(error) => {
                         self.cancel_pending();
@@ -305,8 +376,27 @@ impl Viewer {
         if let DecodedMedia::Vector(svg) = session.source.media.as_ref() {
             session.size = svg.size();
         }
+        let old = self.tabs.active();
+        if self.mode == OpenMode::NewTab || old.is_none() {
+            if self.tabs.open(&path).is_err() {
+                self.cancel_pending();
+                self.error = Some(Key::TabLimit);
+                return false;
+            }
+            self.previous = old.zip(self.current_image.take());
+        } else if let Some(id) = old
+            && self.mode == OpenMode::Replace
+        {
+            if !self.tabs.replace_path(id, &path) {
+                self.cancel_pending();
+                self.error = Some(Key::ReadError);
+                return false;
+            }
+            self.tabs.set_dirty(id, false);
+        }
+        self.mode = OpenMode::Replace;
         if self.pending_position.is_none() {
-            self.directory_gen = self.open_gen;
+            self.directory_gen = self.directory_gen.wrapping_add(1);
         }
         if let Some(position) = self.pending_position.take()
             && let Some(mut directory) = self

@@ -1,7 +1,7 @@
 use super::{InputKey, Key, Language, Viewrs, egui, persistence::Persistence, text};
 use viewrs_core::{
-    BindableAction as Binding, InputBindings, InstanceMode, Key as ConfigKey, KeyChord, ThemeMode,
-    WheelBehavior,
+    BindableAction as Binding, ExternalOpenMode, InputBindings, InstanceMode, Key as ConfigKey,
+    KeyChord, ThemeMode, WheelBehavior,
 };
 
 use super::updates::Status;
@@ -168,8 +168,15 @@ pub(super) fn chord(key: InputKey, modifiers: egui::Modifiers) -> Option<KeyChor
     })
 }
 
+pub(super) fn reserved_close(modifiers: egui::Modifiers) -> bool {
+    (modifiers.ctrl || modifiers.command) && !modifiers.alt && !modifiers.shift
+}
+
 pub(super) fn compare_down(input: &InputBindings, state: &egui::InputState) -> bool {
     state.keys_down.iter().any(|key| {
+        if *key == InputKey::W && reserved_close(state.modifiers) {
+            return false;
+        }
         chord(*key, state.modifiers).and_then(|key| input.action_for(key)) == Some(Binding::Compare)
     })
 }
@@ -228,7 +235,7 @@ impl Settings {
             !(key.ctrl
                 && !key.alt
                 && !key.shift
-                && (matches!(key.key, ConfigKey::X | ConfigKey::V)
+                && (matches!(key.key, ConfigKey::W | ConfigKey::X | ConfigKey::V)
                     || (action == Binding::Compare && key.key == ConfigKey::C)))
         }) else {
             self.error = Some(Key::UnsupportedChord);
@@ -376,6 +383,21 @@ impl Viewrs {
                                 .changed();
                         }
                     });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(label(Key::ExternalOpen));
+                        for (mode, key) in [
+                            (ExternalOpenMode::NewTab, Key::NewTab),
+                            (ExternalOpenMode::ReplaceCurrent, Key::ReplaceCurrent),
+                        ] {
+                            changed |= ui
+                                .selectable_value(
+                                    &mut self.config.external_open_mode,
+                                    mode,
+                                    label(key),
+                                )
+                                .changed();
+                        }
+                    });
                     if ui
                         .add_enabled(
                             self.launcher.worker.is_none(),
@@ -470,6 +492,22 @@ impl Viewrs {
                             changed = true;
                         }
                     });
+                    if self
+                        .config
+                        .input
+                        .action_for(KeyChord {
+                            key: ConfigKey::W,
+                            ctrl: true,
+                            shift: false,
+                            alt: false,
+                        })
+                        .is_some()
+                    {
+                        ui.colored_label(
+                            ui.visuals().error_fg_color,
+                            label(Key::TabShortcutConflict),
+                        );
+                    }
                     for &(action, key) in ACTIONS {
                         let active = self.settings.recording == Some(action);
                         ui.horizontal_wrapped(|ui| {
@@ -533,6 +571,26 @@ mod tests {
             error: None,
         };
         let mut input = InputBindings::default();
+        for (key, modifiers) in [
+            (InputKey::W, egui::Modifiers::CTRL),
+            (InputKey::Tab, egui::Modifiers::CTRL),
+            (
+                InputKey::Tab,
+                egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+            ),
+        ] {
+            assert!(!settings.record(
+                &mut input,
+                &egui::Event::Key {
+                    key,
+                    modifiers,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false
+                }
+            ));
+            assert_eq!(settings.error, Some(Key::UnsupportedChord));
+        }
         assert!(!settings.record(&mut input, &egui::Event::Copy));
         assert_eq!(settings.error, Some(Key::Copy));
         assert_eq!(input, InputBindings::default());

@@ -75,7 +75,7 @@ impl Filmstrip {
         })
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         for (_, (_, cancel)) in self.pending.drain() {
             cancel.cancel();
         }

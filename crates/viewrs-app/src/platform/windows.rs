@@ -85,6 +85,9 @@ impl Platform for System {
         )
     }
 
+    fn pick_open_path() -> Option<PathBuf> {
+        rfd::FileDialog::new().pick_file()
+    }
     fn pick_save_path(suggested: &Path, extension: &str) -> Option<PathBuf> {
         let mut dialog =
             rfd::FileDialog::new().add_filter(extension.to_ascii_uppercase(), &[extension]);

@@ -45,6 +45,7 @@ fn creates_all_shapes_and_restores_assigned_callout_number() {
             tools.inline.as_mut().unwrap().text = "文字".to_owned();
             let request = tools.commit_text(&doc).unwrap();
             history.execute(request, &mut doc).unwrap();
+            tools.applied(&doc);
         }
     }
     let kinds = doc
@@ -178,6 +179,7 @@ fn interrupted_drag_and_inline_shortcuts_do_not_remove_or_move_text() {
     )])
     .unwrap();
     history.execute(command, &mut doc).unwrap();
+    tools.applied(&doc);
     assert!(matches!(&doc.annotations()[0].kind,Kind::TextBox{text,..} if text=="B\\\nT"));
     assert!(!tools.editing());
     assert!(egui::TextEdit::load_state(&ctx, editor_id).is_none());

@@ -34,7 +34,9 @@ impl Viewrs {
             self.defer_snapshot(ctx, super::media::SnapshotAction::Export(strip_only));
             return;
         }
-        self.commit_text(ctx);
+        if !self.commit_text(ctx) {
+            return;
+        }
         self.annotation.cancel_drag();
         self.pixel.cancel_drag();
         if let Some(image) = &self.viewer.current_image {
@@ -60,7 +62,9 @@ impl Viewrs {
             self.defer_snapshot(ctx, super::media::SnapshotAction::Copy);
             return;
         }
-        self.commit_text(ctx);
+        if !self.commit_text(ctx) {
+            return;
+        }
         self.annotation.cancel_drag();
         self.pixel.cancel_drag();
         self.start_output(ctx, Job::Copy(annotation_fonts(ctx).raster.clone()));

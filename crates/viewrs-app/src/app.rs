@@ -1,5 +1,6 @@
 mod annotation;
 mod annotation_host;
+mod budget;
 mod canvas;
 mod color;
 mod document;
@@ -18,6 +19,7 @@ mod settings;
 mod updates;
 mod viewer;
 mod worker;
+mod workspace;
 
 use std::path::PathBuf;
 
@@ -44,6 +46,7 @@ pub struct Viewrs {
     updates: updates::Updates,
     first_frame: Option<u64>,
     paths: Vec<PathBuf>,
+    workspace: workspace::Workspace,
     viewer: Viewer,
     canvas: Canvas,
     pixel: PixelTools,
@@ -98,6 +101,7 @@ impl Viewrs {
             snapshot_action: None,
             notice: None,
             first_frame: None,
+            workspace: Default::default(),
             viewer: Viewer::new(ctx, max_dimension)?,
             canvas: Canvas::default(),
             pixel: PixelTools::default(),
@@ -136,14 +140,34 @@ impl Viewrs {
             || self.color.modal()
             || self.close_after_text
             || !self.paths.is_empty()
+            || !self.config_ready()
         {
             return;
         }
-        if let Some(paths) = self.instance.next_paths() {
-            if self.annotation.editing() {
-                self.finish_inline_input(ctx);
+        if self.annotation.editing() {
+            if self.workspace.ipc_wait_for_text
+                || (self.workspace.queued.is_empty() && !self.instance.has_paths())
+            {
+                return;
             }
-            self.request(ctx, PendingAction::Open(paths));
+            if !self.finish_inline_input(ctx) {
+                self.workspace.ipc_wait_for_text = true;
+                return;
+            }
+        }
+        self.workspace.ipc_wait_for_text = false;
+        if self.workspace.queued.is_empty()
+            && let Some(paths) = self.instance.next_paths()
+        {
+            if self.config.external_open_mode == viewrs_core::ExternalOpenMode::ReplaceCurrent {
+                self.request(ctx, PendingAction::Open(paths));
+                ctx.request_repaint();
+                return;
+            }
+            self.workspace.queued = paths.into();
+        }
+        if let Some(path) = self.workspace.queued.pop_front() {
+            self.request(ctx, PendingAction::NewTab(path));
             ctx.request_repaint();
         }
     }
@@ -171,7 +195,9 @@ impl Viewrs {
     }
 
     fn busy(&self) -> bool {
-        self.session().is_some_and(|session| session.worker.busy())
+        self.workspace.restoring()
+            || self.workspace.picking()
+            || self.session().is_some_and(|session| session.worker.busy())
     }
 
     fn editable(&self) -> bool {
@@ -203,6 +229,7 @@ impl Viewrs {
             return;
         }
         self.freeze_media();
+        self.refresh_edit_budget();
         let geometry = !matches!(&request, EditRequest::Mosaic(..) | EditRequest::Blur(..));
         if let Some(image) = &mut self.viewer.current_image {
             self.viewer.error = image.session.start(ctx, Job::Edit(request)).err();
@@ -219,8 +246,11 @@ impl Viewrs {
             }
             return;
         }
-        self.commit_text(ctx);
+        if !self.commit_text(ctx) {
+            return;
+        }
         self.annotation.cancel_drag();
+        self.refresh_edit_budget();
         if self.editable()
             && let Some(image) = &mut self.viewer.current_image
         {
@@ -268,6 +298,18 @@ impl Viewrs {
         action: &mut Option<Action>,
     ) {
         use InputKey::*;
+        if key == W && settings::reserved_close(modifiers) {
+            if !repeat && let Some(id) = self.viewer.tabs.active() {
+                self.request(ctx, PendingAction::CloseTab(id));
+            }
+            return;
+        }
+        if key == Tab && (modifiers.ctrl || modifiers.command) && !modifiers.alt {
+            if !repeat {
+                self.cycle_tab(ctx, modifiers.shift);
+            }
+            return;
+        }
         if let Some(binding) =
             settings::chord(key, modifiers).and_then(|chord| self.config.input.action_for(chord))
         {
@@ -420,6 +462,9 @@ impl Viewrs {
                 });
             }
             Self::tool_row(ui, "viewer", |ui| {
+                if !self.show_tabs() {
+                    self.new_tab_button(ui);
+                }
                 for (key, request) in [
                     (Key::ZoomOut, Action::Zoom(1.0 / 1.2)),
                     (Key::ZoomIn, Action::Zoom(1.2)),
@@ -491,7 +536,7 @@ impl Viewrs {
             });
             self.playback_bar(ui);
             if let Some(size) = self.session().map(|session| session.size) {
-                let ready = self.editable();
+                let ready = self.editable() && !self.annotation.editing();
                 ui.add_enabled_ui(ready, |ui| {
                     if self.color.open {
                         self.color_bar(ui);
@@ -642,8 +687,8 @@ impl Viewrs {
                 !input.raw.dropped_files.is_empty() || input.events.iter().any(|event|matches!(
                     event,egui::Event::PointerButton{pressed:true,button:egui::PointerButton::Primary,pos,..} if !self.canvas_rect.contains(*pos)
                 ))
-            })) {
-                self.finish_inline_input(&ctx);
+            })) && !self.finish_inline_input(&ctx) {
+                self.close_after_text = false;
             }
             if std::mem::take(&mut self.close_after_text) {
                 self.request(&ctx, PendingAction::Close);
@@ -658,6 +703,8 @@ impl Viewrs {
                     && !was_exporting
                     && self.export.is_none()
                     && !self.pixel.modal()
+                    && !self.workspace.picking()
+                    && !self.annotation.editing()
                     && !input.raw.dropped_files.is_empty()
                 {
                     self.paths = input
@@ -675,7 +722,9 @@ impl Viewrs {
         }
         let mut action = None;
         let popup = egui::Popup::is_any_open(&ctx);
-        let shortcuts = !self.settings.open
+        let shortcuts = !self.workspace.picking()
+            && !self.workspace.restoring()
+            && !self.settings.open
             && !self.color.modal()
             && !ctx.egui_wants_keyboard_input()
             && !was_editing
@@ -713,13 +762,7 @@ impl Viewrs {
                 self.key(&ctx, key, repeat, modifiers, &mut action);
             }
         }
-        if self.viewer.poll(&ctx) {
-            self.inspector.picking = false;
-            self.cancel_color();
-            self.reset_annotation();
-            self.pixel = PixelTools::default();
-            self.canvas.view = None;
-        }
+        self.poll_workspace(&ctx);
         if !first
             && ctx.current_pass_index() == 0
             && !was_exporting
@@ -727,7 +770,9 @@ impl Viewrs {
         {
             self.poll_instance(&ctx);
         }
-        if self.settings.open
+        if self.workspace.picking()
+            || self.workspace.restoring()
+            || self.settings.open
             || self.color.modal()
             || self.pending.is_some()
             || was_exporting
@@ -737,6 +782,7 @@ impl Viewrs {
             ui.disable();
         }
         if !self.fullscreen {
+            self.tab_bar(ui);
             self.toolbar(ui, &mut action);
         }
         let language = self.language();
@@ -906,6 +952,11 @@ impl eframe::App for Viewrs {
         }
         if self.annotation.editing()
             || self.dirty()
+            || self
+                .viewer
+                .tabs
+                .dirty_tabs()
+                .any(|tab| self.session().is_none() || Some(tab.id) != self.viewer.tabs.active())
             || self.busy()
             || self.pending.is_some()
             || (self.color.open && self.color.adjustment.changed())
@@ -915,12 +966,14 @@ impl eframe::App for Viewrs {
             if ctx.input(|input| input.viewport().minimized == Some(true)) {
                 ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
             }
+            if self.pending.is_some() || self.workspace.picking() {
+                ctx.request_repaint();
+                return;
+            }
             if self.pixel.modal() {
                 self.pixel = PixelTools::default();
             }
-            if self.export.take().is_some() {
-                self.pending = None;
-            }
+            self.export = None;
             if self.annotation.editing() {
                 // logic 阶段没有本帧文本事件，等待 UI 消费后再判断是否需要保存。
                 self.close_after_text = true;
@@ -928,7 +981,7 @@ impl eframe::App for Viewrs {
                 self.request(ctx, PendingAction::Close);
             }
             ctx.request_repaint();
-        } else if focused || !self.instance.begin_close() {
+        } else if focused || !self.workspace.queued.is_empty() || !self.instance.begin_close() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             ctx.request_repaint();
         }
@@ -942,6 +995,7 @@ impl eframe::App for Viewrs {
         self.updates = Default::default();
         self.instance = Default::default();
         self.canvas = Canvas::default();
+        self.workspace = Default::default();
         self.viewer.shutdown();
         self.persistence.take();
     }
