@@ -182,6 +182,24 @@ impl Filmstrip {
         self.update(ctx, dir, range, 2 * columns);
     }
 
+    pub(super) fn preview(
+        &self,
+        ctx: &egui::Context,
+        path: &std::path::Path,
+    ) -> Option<TextureHandle> {
+        if self.stale {
+            return None;
+        }
+        let pixels = [View::Grid, View::Strip]
+            .into_iter()
+            .find_map(|view| self.pool.peek_cached(path, view.limits().1))?;
+        Some(ctx.load_texture(
+            "navigation-preview",
+            super::workspace::color_image(&pixels),
+            egui::TextureOptions::LINEAR,
+        ))
+    }
+
     pub(super) fn texture(&self, index: usize) -> Option<&TextureHandle> {
         self.textures
             .0

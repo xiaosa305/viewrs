@@ -3,12 +3,30 @@
 mod app;
 mod i18n;
 mod platform;
+mod ui;
+#[cfg(test)]
+mod win_icon_res;
 
 use app::{Viewrs, persistence::Persistence};
 use eframe::egui;
 use platform::{Platform, System};
-use std::{io, path::PathBuf};
+use std::{io, path::PathBuf, sync::Arc};
 use viewrs_core::{Language, config_path};
+
+fn window_icon() -> Option<Arc<egui::IconData>> {
+    let image = viewrs_codec::decode_bytes(
+        include_bytes!("../assets/icon-256.png"),
+        Some(viewrs_codec::ImageFormat::Png),
+        &Default::default(),
+        &viewrs_codec::CancelToken::new(),
+    )
+    .ok()?;
+    Some(Arc::new(egui::IconData {
+        width: image.width(),
+        height: image.height(),
+        rgba: image.into_rgba_buffer().into_raw(),
+    }))
+}
 
 fn main() -> eframe::Result {
     let resolved = (|| {
@@ -45,12 +63,16 @@ fn main() -> eframe::Result {
         Language::EnUs
     };
     let title = i18n::text(language, i18n::Key::Title);
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_inner_size([880.0, 560.0])
+        .with_min_inner_size([320.0, 240.0]);
+    if let Some(icon) = window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default()
-            .with_title(title)
-            .with_inner_size([880.0, 560.0])
-            .with_min_inner_size([320.0, 240.0]),
+        viewport,
         ..Default::default()
     };
 
@@ -85,6 +107,49 @@ fn main() -> eframe::Result {
 #[cfg(test)]
 mod packaging_tests {
     #[test]
+    fn window_icon_is_rgba_256() {
+        let icon = super::window_icon().unwrap();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        assert_eq!(icon.rgba.len(), 256 * 256 * 4);
+    }
+
+    #[test]
+    fn packaged_icon_has_all_seven_png_sizes_and_matching_group_ids() {
+        let ico = include_bytes!("../../../packaging/windows/viewrs.ico");
+        let res = super::win_icon_res::encode(ico).unwrap();
+        let mut pos = 32;
+        let mut expected_group = vec![0, 0, 1, 0, 7, 0];
+        for (index, edge) in [16, 24, 32, 48, 64, 128, 0].into_iter().enumerate() {
+            let id = (index as u16 + 1).to_le_bytes();
+            let entry = &ico[6 + index * 16..][..16];
+            assert_eq!(entry[..2], [edge, edge]);
+            let len = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as usize;
+            let offset = u32::from_le_bytes(entry[12..].try_into().unwrap()) as usize;
+            let image = &ico[offset..offset + len];
+            assert!(image.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert_eq!(res[pos..pos + 4], entry[8..12]);
+            assert_eq!(
+                res[pos + 4..pos + 14],
+                [32, 0, 0, 0, 255, 255, 3, 0, 255, 255]
+            );
+            assert_eq!(res[pos + 14..pos + 16], id);
+            pos += 32;
+            assert_eq!(&res[pos..pos + len], image);
+            pos += len;
+            while !pos.is_multiple_of(4) {
+                assert_eq!(res[pos], 0);
+                pos += 1;
+            }
+            expected_group.extend_from_slice(&entry[..12]);
+            expected_group.extend_from_slice(&id);
+        }
+        assert_eq!(expected_group.len(), 6 + 7 * 14);
+        assert_eq!(res[pos..pos + 4], 104u32.to_le_bytes());
+        assert_eq!(res[pos + 8..pos + 16], [255, 255, 14, 0, 255, 255, 1, 0]);
+        assert_eq!(res[pos + 32..], expected_group);
+    }
+
+    #[test]
     fn manifest_declares_windows_settings_and_package_version() {
         let manifest = include_str!("../../../packaging/windows/app.manifest");
         let version = env!("CARGO_PKG_VERSION");
@@ -115,6 +180,8 @@ mod packaging_tests {
         }
         for setting in [
             "ChangesAssociations=yes",
+            "SetupIconFile=viewrs.ico",
+            r"UninstallDisplayIcon={app}\viewrs.exe,0",
             "PrivilegesRequired=lowest",
             "PrivilegesRequiredOverridesAllowed=dialog",
         ] {

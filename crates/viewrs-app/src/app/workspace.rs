@@ -229,6 +229,7 @@ impl Viewrs {
     }
 
     fn finish_restore(&mut self, ctx: &egui::Context, result: PreparedEdit) {
+        self.viewer.transition = None;
         let (original, edited) = match result {
             Ok(pair) => pair,
             Err(error) => {
@@ -349,7 +350,9 @@ impl Viewrs {
     pub(super) fn new_tab_button(&mut self, ui: &mut egui::Ui) {
         if ui
             .add_enabled(
-                !self.busy() && !self.viewer.loading() && self.compare.is_none(),
+                !self.busy()
+                    && (!self.viewer.loading() || self.viewer.keyboard_pending)
+                    && self.compare.is_none(),
                 egui::Button::new(text(self.language(), Key::NewTab)),
             )
             .clicked()

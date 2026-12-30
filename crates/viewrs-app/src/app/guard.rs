@@ -8,6 +8,7 @@ pub(super) enum PendingAction {
     Activate(TabId),
     CloseTab(TabId),
     Navigate(InputKey),
+    Keyboard(InputKey, bool),
     Select(usize),
     EnableFilter,
     UnstarCurrent(PathBuf),
@@ -28,12 +29,18 @@ impl Viewrs {
         if self.stars.writing()
             && matches!(
                 action,
-                PendingAction::Navigate(_) | PendingAction::Select(_)
+                PendingAction::Navigate(_) | PendingAction::Keyboard(..) | PendingAction::Select(_)
             )
         {
             return;
         }
         let target = match &action {
+            PendingAction::Keyboard(key, _) => {
+                if self.viewer.navigation_target(*key).is_none() {
+                    return;
+                }
+                None
+            }
             PendingAction::Navigate(key) => {
                 let Some(index) = self.viewer.navigation_target(*key) else {
                     return;
@@ -134,6 +141,32 @@ impl Viewrs {
             }
             Some(PendingAction::Open(paths) | PendingAction::Replace(paths)) => {
                 self.viewer.open(paths)
+            }
+            Some(PendingAction::Keyboard(key, repeat)) => {
+                let Some(target) = self.viewer.navigation_target(key) else {
+                    return;
+                };
+                if let Some(id) = self
+                    .viewer
+                    .directory()
+                    .and_then(|dir| dir.entries().get(target))
+                    .and_then(|path| self.viewer.tabs.find(path))
+                    && Some(id) != self.viewer.tabs.active()
+                {
+                    let texture = self
+                        .viewer
+                        .transition
+                        .take()
+                        .or_else(|| self.session().map(|session| session.texture.clone()));
+                    self.activate_tab(ctx, id);
+                    if self.viewer.loading() || self.workspace.restoring() {
+                        self.viewer.transition = texture;
+                        self.viewer.set_direction(key);
+                    }
+                } else {
+                    self.viewer
+                        .keyboard_select(ctx, &self.filmstrip, target, key, repeat);
+                }
             }
             Some(PendingAction::Navigate(key)) => self.viewer.navigate(key),
             Some(PendingAction::Select(index)) => self.viewer.select(index),

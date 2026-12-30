@@ -255,6 +255,11 @@ impl View {
     }
 }
 
+pub(super) enum Frame<'a> {
+    Document(&'a EditSession),
+    Preview(&'a egui::TextureHandle),
+}
+
 #[derive(Default)]
 pub(super) struct Canvas {
     pub background: Background,
@@ -294,7 +299,7 @@ impl Canvas {
     pub fn paint(
         &mut self,
         ui: &mut egui::Ui,
-        image: Option<&EditSession>,
+        image: Option<Frame<'_>>,
         action: Option<Action>,
         pan: bool,
         compare: bool,
@@ -318,65 +323,129 @@ impl Canvas {
             height: canvas.height().into(),
         };
         let ppp = ui.ctx().pixels_per_point().into();
-        if self.view.is_none() {
-            self.view = View::fit(image.size, viewport, ppp);
-        }
-        let Some(view) = &mut self.view else {
-            return (response, None);
-        };
-        view.resize(image.size, viewport, ppp);
-        let (size, texture, transform) = if compare {
-            view.drag = None;
-            let size = if image.texture.id() == image.original.id() {
-                image.size
-            } else {
-                image.source.size()
-            };
-            let transform = if image.size == size {
-                view.transform
-            } else {
-                let Some(original) = View::fit(size, viewport, ppp) else {
+        let (size, texture, transform) = match image {
+            Frame::Preview(texture) => {
+                let mut size = texture.resolution_vec2();
+                let scale = (canvas.width() / size.x).min(canvas.height() / size.y);
+                size *= scale;
+                let rect = Rect::from_center_size(canvas.center(), size);
+                if let Some(view) = self.view.as_mut() {
+                    view.drag = None;
+                }
+                Self::paint_texture(
+                    self.background,
+                    &mut self.checker,
+                    ui,
+                    &painter,
+                    texture,
+                    rect,
+                );
+                if wheel == Some(WheelBehavior::Navigate)
+                    && response.enabled()
+                    && ui.ctx().current_pass_index() == 0
+                {
+                    navigate = ui.input(|input| {
+                        if input
+                            .pointer
+                            .hover_pos()
+                            .is_some_and(|pos| !canvas.contains(pos))
+                        {
+                            return None;
+                        }
+                        input.events.iter().rev().find_map(|event| match event {
+                            egui::Event::MouseWheel { delta, .. } if delta.y != 0. => {
+                                Some(if delta.y > 0. {
+                                    egui::Key::ArrowLeft
+                                } else {
+                                    egui::Key::ArrowRight
+                                })
+                            }
+                            _ => None,
+                        })
+                    });
+                }
+                return (response, navigate);
+            }
+            Frame::Document(image) => {
+                if self.view.is_none() {
+                    self.view = View::fit(image.size, viewport, ppp);
+                }
+                let Some(view) = &mut self.view else {
                     return (response, None);
                 };
-                original.transform
-            };
-            (size, &image.original, transform)
-        } else {
-            navigate = view.interact(&response, image.size, action, pan, wheel);
-            (
-                image.size,
-                self.color_preview.as_ref().unwrap_or(&image.texture),
-                view.transform,
-            )
+                view.resize(image.size, viewport, ppp);
+                if compare {
+                    view.drag = None;
+                    let size = if image.texture.id() == image.original.id() {
+                        image.size
+                    } else {
+                        image.source.size()
+                    };
+                    let transform = if image.size == size {
+                        view.transform
+                    } else {
+                        let Some(original) = View::fit(size, viewport, ppp) else {
+                            return (response, None);
+                        };
+                        original.transform
+                    };
+                    (size, &image.original, transform)
+                } else {
+                    navigate = view.interact(&response, image.size, action, pan, wheel);
+                    (
+                        image.size,
+                        self.color_preview.as_ref().unwrap_or(&image.texture),
+                        view.transform,
+                    )
+                }
+            }
         };
         if let Some(bounds) = transform.image_bounds_in_screen(size) {
             let absolute = |p: ScreenPoint| canvas.min + egui::vec2(p.x as f32, p.y as f32);
             let rect = Rect::from_min_max(absolute(bounds.min), absolute(bounds.max));
-            if self.background == Background::Checkerboard {
-                let checker = self.checker.get_or_insert_with(|| {
-                    let a = Color32::from_gray(82);
-                    let b = Color32::from_gray(106);
-                    ui.ctx().load_texture(
-                        "checker",
-                        egui::ColorImage::new([2, 2], vec![a, b, b, a]),
-                        egui::TextureOptions::NEAREST_REPEAT,
-                    )
-                });
-                painter.image(
-                    checker.id(),
-                    rect,
-                    Rect::from_min_size(Pos2::ZERO, rect.size() / 20.0),
-                    Color32::WHITE,
-                );
-            }
-            painter.image(
-                texture.id(),
+            Self::paint_texture(
+                self.background,
+                &mut self.checker,
+                ui,
+                &painter,
+                texture,
                 rect,
-                Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0)),
-                Color32::WHITE,
             );
         }
         (response, navigate)
+    }
+
+    fn paint_texture(
+        background: Background,
+        checker: &mut Option<egui::TextureHandle>,
+        ui: &egui::Ui,
+        painter: &egui::Painter,
+        texture: &egui::TextureHandle,
+        rect: Rect,
+    ) {
+        if background == Background::Checkerboard {
+            let checker = checker.get_or_insert_with(|| {
+                let a = Color32::from_gray(82);
+                let b = Color32::from_gray(106);
+                ui.ctx().load_texture(
+                    "checker",
+                    egui::ColorImage::new([2, 2], vec![a, b, b, a]),
+                    egui::TextureOptions::NEAREST_REPEAT,
+                )
+            });
+            painter.image(
+                checker.id(),
+                rect,
+                Rect::from_min_size(Pos2::ZERO, rect.size() / 20.0),
+                Color32::WHITE,
+            );
+        }
+        painter.image(
+            texture.id(),
+            rect,
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(1.0)),
+            Color32::WHITE,
+        );
     }
 
     pub fn percent(&self) -> Option<f64> {

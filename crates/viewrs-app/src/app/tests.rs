@@ -529,7 +529,7 @@ fn keyboard_history_round_trip_and_pending_navigation() {
     frame(&ctx, &mut app, Some(InputKey::PageDown), false);
     assert!(matches!(
         app.pending,
-        Some(PendingAction::Navigate(InputKey::PageDown))
+        Some(PendingAction::Keyboard(InputKey::PageDown, false))
     ));
     assert!(!app.viewer.loading());
     assert!(!app.editable());
@@ -1339,7 +1339,7 @@ fn unsaved_navigation_retries_after_cancel_and_failure_only_continues_on_success
     frame(&ctx, &mut app, Some(InputKey::ArrowRight), false);
     for attempt in 0..3 {
         frame(&ctx, &mut app, None, false);
-        assert!(matches!(app.pending, Some(PendingAction::Navigate(_))));
+        assert!(matches!(app.pending, Some(PendingAction::Keyboard(..))));
         assert!(app.dirty() && !app.viewer.loading());
         click_tool(&ctx, &mut app, Key::Save);
         frame(&ctx, &mut app, None, false);

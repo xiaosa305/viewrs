@@ -28,6 +28,67 @@ fn pause_after_decode(pool: &DecodePool) -> (mpsc::Receiver<()>, mpsc::Sender<()
 }
 
 #[test]
+fn current_media_overtakes_queued_preloads_without_reordering_them() {
+    let file = Sample::new("pbm", WHITE);
+    let pool = DecodePool::new(config()).unwrap();
+    let (entered, release) = pause_after_decode(&pool);
+    let running = pool.submit_media(file.0.clone(), CancelToken::new());
+    entered.recv_timeout(WAIT).unwrap();
+    let first = pool.submit_media(file.0.clone(), CancelToken::new());
+    let second = pool.submit_media(file.0.clone(), CancelToken::new());
+    let current = pool.request_current_media(file.0.clone());
+    *lock(&pool.shared.after_decode) = None;
+    release.send(()).unwrap();
+    for id in [running, current, first, second] {
+        assert!(matches!(
+            pool.recv_media(),
+            Some(MediaDecodeEvent::Ready { request_id, .. }) if request_id == id
+        ));
+    }
+}
+
+#[test]
+fn media_hint_requires_matching_kind_and_icc_and_worker_rechecks_stamp() {
+    let file = Sample::new("pbm", WHITE);
+    let poster = Sample::new("pbm", WHITE);
+    let pool = DecodePool::new(config()).unwrap();
+    pool.submit(poster.0.clone(), CancelToken::new());
+    assert!(matches!(pool.recv(), Some(DecodeEvent::Ready { .. })));
+    pool.submit_media(file.0.clone(), CancelToken::new());
+    assert!(matches!(
+        pool.recv_media(),
+        Some(MediaDecodeEvent::Ready { .. })
+    ));
+
+    // Keep the worker away from the mutex while checking the nonblocking hint.
+    let blocker = Sample::new("pbm", WHITE);
+    let (entered, release) = pause_after_decode(&pool);
+    pool.submit(blocker.0.clone(), CancelToken::new());
+    entered.recv_timeout(WAIT).unwrap();
+    fs::write(&file.0, b"P1\n2 1\n1 1\n").unwrap();
+    assert!(!pool.has_cached_media(&poster.0));
+    assert!(pool.has_cached_media(&file.0));
+    let busy = lock(&pool.shared.state);
+    assert!(!pool.has_cached_media(&file.0));
+    drop(busy);
+    pool.set_decode_options(DecodeOptions { icc_enabled: false });
+    assert!(!pool.has_cached_media(&file.0));
+    pool.set_decode_options(DecodeOptions::default());
+    pool.request_current_media(file.0.clone());
+    *lock(&pool.shared.after_decode) = None;
+    release.send(()).unwrap();
+    let Some(MediaDecodeEvent::Ready {
+        media,
+        from_cache: false,
+        ..
+    }) = pool.recv_media()
+    else {
+        panic!("a changed file must be decoded again");
+    };
+    assert!(matches!(media.as_ref(), DecodedMedia::Static(image) if image.width() == 2));
+}
+
+#[test]
 fn quick_switch_skips_pending_and_filters_late_and_general_events() {
     let first = Sample::new("pbm", WHITE);
     let latest = Sample::new("pbm", b"P1\n1 1\n1\n");
