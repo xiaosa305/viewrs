@@ -1,3 +1,4 @@
+use crate::ui::{icons::Icon, theme::GlassTheme, widgets::icon_button};
 use std::time::{Duration, Instant};
 use viewrs_codec::{DecodedAnimation, DecodedMedia, LoopCount};
 use viewrs_core::ImageSize;
@@ -129,6 +130,13 @@ impl Viewrs {
         }
     }
 
+    pub(super) fn has_playback_bar(&self) -> bool {
+        self.viewer
+            .current_image
+            .as_ref()
+            .is_some_and(|image| !image.committed && image.session.source.animated())
+    }
+
     pub(super) fn playback_bar(&mut self, ui: &mut egui::Ui) {
         let language = self.language();
         let enabled =
@@ -145,32 +153,35 @@ impl Viewrs {
         let total = animation.frames.len();
         let playback = &mut image.playback;
         let label = |key| text(language, key);
-        Self::tool_row(ui, "animation", |ui| {
-            ui.add_enabled_ui(enabled && !image.frozen, |ui| {
-                if ui
-                    .button(label(if playback.paused || image.frozen {
-                        Key::Play
-                    } else {
-                        Key::Pause
-                    }))
-                    .clicked()
-                {
+        let theme = GlassTheme::from_ui(ui);
+        ui.add_enabled_ui(enabled && !image.frozen, |ui| {
+            let button = |ui: &mut egui::Ui, icon, key| {
+                icon_button(ui, &theme, icon, false, label(key), None)
+            };
+            let (icon, key) = if playback.paused || image.frozen {
+                (Icon::Slideshow, Key::Play)
+            } else {
+                (Icon::Pause, Key::Pause)
+            };
+            if button(ui, icon, key).clicked() {
+                if !playback.paused {
+                    self.viewer.raster.cancel();
+                    playback.align_to_display(image.session.source.frame);
+                }
+                playback.toggle();
+            }
+            for (key, next) in [(Key::PrevFrame, false), (Key::NextFrame, true)] {
+                if button(ui, if next { Icon::Next } else { Icon::Previous }, key).clicked() {
+                    self.viewer.raster.cancel();
                     if !playback.paused {
-                        self.viewer.raster.cancel();
                         playback.align_to_display(image.session.source.frame);
                     }
-                    playback.toggle();
+                    playback.step(next, total);
                 }
-                for (key, next) in [(Key::PrevFrame, false), (Key::NextFrame, true)] {
-                    if ui.button(label(key)).clicked() {
-                        self.viewer.raster.cancel();
-                        if !playback.paused {
-                            playback.align_to_display(image.session.source.frame);
-                        }
-                        playback.step(next, total);
-                    }
-                }
-                ui.monospace(format!("{} / {}", image.session.source.frame + 1, total));
+            }
+            ui.monospace(format!("{} / {}", image.session.source.frame + 1, total));
+            let speed = button(ui, Icon::Speed, Key::PlaybackSpeed);
+            egui::Popup::menu(&speed).show(|ui| {
                 for (speed, key) in [
                     (0.5, Key::SpeedHalf),
                     (1., Key::SpeedNormal),

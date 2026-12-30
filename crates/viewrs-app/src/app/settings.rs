@@ -181,7 +181,21 @@ pub(super) fn compare_down(input: &InputBindings, state: &egui::InputState) -> b
     })
 }
 
-pub(super) fn display_key(language: Language, chord: KeyChord) -> String {
+pub(super) fn shortcut(input: &InputBindings, language: Language, key: Key) -> Option<String> {
+    let key = match key {
+        Key::Export => Key::SaveAs,
+        Key::ExitFullscreen => Key::Fullscreen,
+        _ => key,
+    };
+    let (binding, _) = ACTIONS.iter().find(|(_, label)| *label == key)?;
+    input
+        .shortcuts()
+        .iter()
+        .find(|(action, _)| action == binding)
+        .map(|(_, chord)| display_key(language, *chord))
+}
+
+fn display_key(language: Language, chord: KeyChord) -> String {
     let mut keys = Vec::new();
     for (active, key) in [
         (chord.ctrl, Key::Ctrl),

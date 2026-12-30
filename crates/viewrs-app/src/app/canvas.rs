@@ -143,14 +143,10 @@ impl View {
     ) -> Option<egui::Key> {
         let canvas = response.rect;
         let center = canvas.size() * 0.5;
-        if !response.enabled() {
-            self.drag = None;
-            return None;
-        }
-        if !pan {
+        if !response.enabled() || !pan {
             self.drag = None;
         }
-        if pan && response.double_clicked() {
+        if response.enabled() && pan && response.double_clicked() {
             action = Some(if self.mode == Mode::Fit {
                 Action::Actual
             } else {
@@ -178,7 +174,7 @@ impl View {
             None => {}
         }
 
-        if response.ctx.current_pass_index() != 0 {
+        if !response.enabled() || response.ctx.current_pass_index() != 0 {
             return None;
         }
         let click_dist = response
@@ -310,7 +306,7 @@ impl Canvas {
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let canvas = response.rect;
         let fill = match self.background {
-            Background::Checkerboard => Color32::from_gray(30),
+            Background::Checkerboard => crate::ui::theme::GlassTheme::from_ui(ui).canvas,
             Background::Black => Color32::BLACK,
             Background::White => Color32::WHITE,
         };

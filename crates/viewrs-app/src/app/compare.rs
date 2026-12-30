@@ -1,3 +1,5 @@
+use super::gallery_host::{view_frame, view_island};
+use crate::ui::{icons::Icon, theme::GlassTheme, widgets::delayed_tooltip};
 mod prepare;
 use super::{
     Key, Viewrs,
@@ -368,16 +370,21 @@ impl Viewrs {
         let ctx = ui.ctx().clone();
         let lang = self.language();
         let label = |key| text(lang, key);
-        let Some(compare) = self.compare.as_mut() else {
+        let Some(compare) = &self.compare else {
             return;
         };
-        let mut count = compare.slots.len();
+        let old_count = compare.slots.len();
+        let mut count = old_count;
         let mut fill = None;
         let mut exit = false;
-        let mut fullscreen = false;
-        egui::Panel::top("compare-tools").show(ui, |ui| {
-            Self::tool_row(ui, "compare-controls", |ui| {
-                exit = ui.button(label(Key::ExitCompare)).clicked();
+        let mut sync = compare.sync;
+        let mut mode = compare.mode;
+        view_island(ui, |ui| {
+            exit = self
+                .tool_button(ui, Icon::Back, Key::ExitCompare, false, true)
+                .clicked();
+            let slots = self.tool_button(ui, Icon::Compare, Key::CompareView, false, true);
+            egui::Popup::menu(&slots).show(|ui| {
                 for (size, key) in [
                     (2, Key::CompareTwo),
                     (3, Key::CompareThree),
@@ -393,37 +400,42 @@ impl Viewrs {
                         }
                     }
                 });
-                ui.checkbox(&mut compare.sync, label(Key::CompareSync));
-                ui.add_enabled_ui(compare.sync, |ui| {
+            });
+            let settings = self.tool_button(ui, Icon::Adjust, Key::CompareSync, sync, true);
+            egui::Popup::menu(&settings).show(|ui| {
+                ui.checkbox(&mut sync, label(Key::CompareSync));
+                ui.add_enabled_ui(sync, |ui| {
                     ui.selectable_value(
-                        &mut compare.mode,
+                        &mut mode,
                         CompareSyncMode::Relative,
                         label(Key::RelativeSync),
                     );
-                    ui.selectable_value(
-                        &mut compare.mode,
-                        CompareSyncMode::Pixel,
-                        label(Key::PixelSync),
-                    );
+                    ui.selectable_value(&mut mode, CompareSyncMode::Pixel, label(Key::PixelSync));
                 });
-                fullscreen = ui.button(label(Key::Fullscreen)).clicked();
             });
+            if self
+                .tool_button(ui, Icon::Fullscreen, Key::Fullscreen, self.fullscreen, true)
+                .clicked()
+            {
+                self.toggle_fullscreen(&ctx);
+            }
         });
         if exit {
             self.exit_compare(&ctx);
             return;
         }
-        if count != compare.slots.len() {
-            self.resize_compare(&ctx, count);
+        if let Some(compare) = &mut self.compare {
+            compare.sync = sync;
+            compare.mode = mode;
         }
-        if fullscreen {
-            self.toggle_fullscreen(&ctx);
+        if count != old_count {
+            self.resize_compare(&ctx, count);
         }
         if let Some(tabs) = fill {
             self.fill_slots(&ctx, 0, tabs);
         }
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
+            .frame(view_frame(ui))
             .show(ui, |ui| {
                 let area = ui.available_rect_before_wrap();
                 for index in 0..count {
@@ -474,48 +486,53 @@ impl Viewrs {
             None => None,
         };
         ui.horizontal(|ui| {
-            ui.menu_button(label(Key::CompareChoose), |ui| {
-                ui.strong(label(Key::CompareTabs));
-                for entry in entries {
-                    let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
-                    let caption = if entry.dirty {
-                        format!("*{name}")
-                    } else {
-                        name.into_owned()
-                    };
-                    if ui
-                        .button(caption)
-                        .on_hover_text(entry.path.to_string_lossy())
-                        .clicked()
-                    {
-                        chosen = Some(Source::Tab(entry.id));
-                        ui.close();
-                    }
-                }
-                if let Some(dir) = directory
-                    && let Some(current) = dir.current_index()
-                {
-                    ui.separator();
-                    ui.strong(label(Key::CompareFolder));
-                    for path in
-                        &dir.entries()[current.saturating_sub(3)..dir.len().min(current + 4)]
-                    {
-                        if ui
-                            .button(path.file_name().unwrap_or_default().to_string_lossy())
-                            .clicked()
-                        {
-                            chosen = Some(Source::File(path.clone()));
-                            ui.close();
+            let theme = GlassTheme::from_ui(ui);
+            let choose = self.tool_button(ui, Icon::NewTab, Key::CompareChoose, false, true);
+            egui::Popup::menu(&choose).show(|ui| {
+                ui.set_max_width(240.);
+                egui::ScrollArea::vertical()
+                    .max_height((ui.ctx().content_rect().height() * 0.45).min(360.))
+                    .show(ui, |ui| {
+                        ui.strong(label(Key::CompareTabs));
+                        for entry in entries {
+                            let name = entry.path.file_name().unwrap_or_default().to_string_lossy();
+                            let caption = if entry.dirty {
+                                format!("*{name}")
+                            } else {
+                                name.into_owned()
+                            };
+                            let tab = ui.button(caption);
+                            delayed_tooltip(&tab, &theme, &entry.path.to_string_lossy(), None);
+                            if tab.clicked() {
+                                chosen = Some(Source::Tab(entry.id));
+                                ui.close();
+                            }
                         }
-                    }
-                }
+                        if let Some(dir) = directory
+                            && let Some(current) = dir.current_index()
+                        {
+                            ui.separator();
+                            ui.strong(label(Key::CompareFolder));
+                            for path in &dir.entries()
+                                [current.saturating_sub(3)..dir.len().min(current + 4)]
+                            {
+                                if ui
+                                    .button(path.file_name().unwrap_or_default().to_string_lossy())
+                                    .clicked()
+                                {
+                                    chosen = Some(Source::File(path.clone()));
+                                    ui.close();
+                                }
+                            }
+                        }
+                    });
             });
             if let Some(path) = path {
-                ui.add(
+                let title = ui.add(
                     egui::Label::new(path.file_name().unwrap_or_default().to_string_lossy())
                         .truncate(),
-                )
-                .on_hover_text(path.to_string_lossy());
+                );
+                delayed_tooltip(&title, &theme, &path.to_string_lossy(), None);
             }
         });
         if let Some(source) = chosen {

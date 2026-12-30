@@ -1,3 +1,4 @@
+use crate::ui::{icons::Icon, theme::GlassTheme, widgets::icon_button};
 use std::time::Duration;
 
 use viewrs_codec::DecodeRequestId;
@@ -30,18 +31,22 @@ impl Viewrs {
     }
 
     fn slide_blocked(&self, ctx: &egui::Context) -> bool {
+        self.slide_busy() || egui::Popup::is_any_open(ctx)
+    }
+
+    fn slide_busy(&self) -> bool {
         self.pending.is_some()
             || self.settings.open
             || self.export.is_some()
             || self.snapshot_action.is_some()
             || self.color.open
             || self.annotating
+            || self.editing_pixels
             || self.pixel.active()
             || self.pixel.modal()
             || self.inspector.picking
             || self.comparing
             || self.busy()
-            || egui::Popup::is_any_open(ctx)
     }
 
     fn cancel_slide(&mut self) {
@@ -142,11 +147,7 @@ impl Viewrs {
     }
 
     pub(super) fn slideshow_controls(&mut self, ui: &mut egui::Ui) {
-        if self.slide_position().is_none() {
-            return;
-        }
         let language = self.language();
-        let label = |key| text(language, key);
         let active = self.slideshow.state.is_some();
         let paused = self
             .slideshow
@@ -160,49 +161,76 @@ impl Viewrs {
         } else {
             Key::Pause
         };
-        let ready = self.config_ready() && !self.slide_blocked(ui.ctx());
-        if !self.fullscreen {
-            ui.separator();
-        }
-        if active {
-            ui.label(label(Key::Slideshow));
-        }
-        if ui
-            .add_enabled(
-                ready && (!self.viewer.loading() || active && !paused),
-                egui::Button::new(label(button)).selected(active),
+        let in_menu = ui
+            .stack()
+            .iter()
+            .any(|stack| stack.kind() == Some(egui::UiKind::Menu));
+        let ready = self.slide_position().is_some()
+            && self.config_ready()
+            && !self.slide_busy()
+            && (in_menu || !egui::Popup::is_any_open(ui.ctx()))
+            && (!self.viewer.loading() || active && !paused);
+        ui.add_enabled_ui(ready, |ui| {
+            let icon = if active && !paused {
+                Icon::Pause
+            } else {
+                Icon::Slideshow
+            };
+            if icon_button(
+                ui,
+                &GlassTheme::from_ui(ui),
+                icon,
+                active,
+                text(language, button),
+                active.then(|| text(language, Key::ShortcutSpace)),
             )
-            .on_hover_text(label(Key::Slideshow))
             .clicked()
-        {
-            self.toggle_slideshow(ui.ctx());
-        }
-        if active && ui.button(label(Key::StopSlideshow)).clicked() {
-            self.stop_slideshow();
-            ui.ctx().request_repaint();
-        }
-        ui.add_enabled_ui(ready && !self.viewer.loading(), |ui| {
-            let mut interval = self.slide_config().interval_secs();
-            ui.label(label(Key::SlideInterval));
-            let seconds = ui.add(egui::DragValue::new(&mut interval).range(1..=60));
-            let mut looping = self.config.slideshow_loop;
-            let toggle = ui.checkbox(&mut looping, label(Key::SlideLoop));
-            if seconds.changed() || toggle.changed() {
-                self.set_slide_config(SlideshowConfig::new(interval, looping), now(ui.ctx()));
+            {
+                if in_menu {
+                    egui::Popup::close_all(ui.ctx());
+                }
+                self.toggle_slideshow(ui.ctx());
             }
         });
     }
 
-    pub(super) fn update_slideshow(&mut self, ctx: &egui::Context) {
-        if self.fullscreen && self.slide_position().is_some() && !self.slide_blocked(ctx) {
-            egui::Area::new(egui::Id::unique("slideshow-controls"))
-                .anchor(egui::Align2::CENTER_TOP, [0.0, 12.0])
-                .show(ctx, |ui| {
-                    egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| self.slideshow_controls(ui));
-                    });
-                });
+    pub(super) fn slideshow_menu(&mut self, ui: &mut egui::Ui) {
+        if self.slide_position().is_none() {
+            return;
         }
+        let language = self.language();
+        let label = |key| text(language, key);
+        if self.slideshow.state.is_some() {
+            let stop = egui::Atom::paint(
+                egui::Vec2::splat(crate::ui::theme::ICON_GLYPH),
+                |ui, args| {
+                    Icon::Stop.paint(ui.painter(), args.rect.center(), args.fallback_text_color);
+                },
+            );
+            if ui
+                .add(egui::Button::new((stop, label(Key::StopSlideshow))))
+                .clicked()
+            {
+                self.stop_slideshow();
+                ui.close();
+            }
+        }
+        ui.add_enabled_ui(
+            self.config_ready() && !self.slide_busy() && !self.viewer.loading(),
+            |ui| {
+                let mut interval = self.slide_config().interval_secs();
+                ui.label(label(Key::SlideInterval));
+                let seconds = ui.add(egui::DragValue::new(&mut interval).range(1..=60));
+                let mut looping = self.config.slideshow_loop;
+                let toggle = ui.checkbox(&mut looping, label(Key::SlideLoop));
+                if seconds.changed() || toggle.changed() {
+                    self.set_slide_config(SlideshowConfig::new(interval, looping), now(ui.ctx()));
+                }
+            },
+        );
+    }
+
+    pub(super) fn update_slideshow(&mut self, ctx: &egui::Context) {
         if ctx.current_pass_index() == 0 && self.slideshow.state.is_some() {
             self.tick_slideshow(ctx, now(ctx));
         }

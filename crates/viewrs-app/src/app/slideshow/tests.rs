@@ -55,6 +55,21 @@ fn delayed_frame_advances_once_and_last_slide_stops_after_decode() {
 }
 
 #[test]
+fn entering_pixel_editor_pauses_before_picking_a_tool() {
+    use crate::app::tests::{click_tool, frame};
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded(&ctx, &album, &["1.pbm", "2.pbm"]);
+    frame(&ctx, &mut app, None, false);
+    click_tool(&ctx, &mut app, Key::Slideshow);
+    click_tool(&ctx, &mut app, Key::EditTools);
+    assert!(app.editing_pixels && !app.pixel.active());
+    app.tick_slideshow(&ctx, seconds(20));
+    assert!(app.slideshow.state.as_ref().unwrap().is_paused());
+    assert!(!app.viewer.loading());
+}
+
+#[test]
 fn blocked_slides_keep_their_remainder_and_require_manual_resume() {
     let ctx = egui::Context::default();
     let album = Album::new();
@@ -221,42 +236,61 @@ fn slide_requests_respect_unsaved_edits_and_do_not_retry_after_cancel() {
 }
 
 #[test]
-fn controls_are_visible_in_the_toolbar_and_fullscreen_in_both_languages() {
+fn slideshow_icons_and_settings_work_windowed_and_fullscreen_in_both_languages() {
+    use crate::app::tests::{canvas_input, click_tool};
     let ctx = egui::Context::default();
     let album = Album::new();
     let mut app = loaded(&ctx, &album, &["1.pbm", "2.pbm"]);
     app.has_chinese = true;
-    app.toggle_slideshow(&ctx);
     let screen = egui::Rect::from_min_size(Default::default(), egui::vec2(880., 560.));
     for language in [viewrs_core::Language::ZhCn, viewrs_core::Language::EnUs] {
         app.config.language = language;
         for fullscreen in [false, true] {
             app.fullscreen = fullscreen;
-            let mut render = || {
-                let mut frame = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(screen),
-                        ..Default::default()
-                    },
-                    |ui| app.show(ui),
-                );
-                frame.textures_delta.clear();
-                frame.shapes
-            };
-            render();
-            let shapes = render();
-            for key in [
-                Key::Slideshow,
-                Key::Pause,
-                Key::StopSlideshow,
-                Key::SlideInterval,
-                Key::SlideLoop,
-            ] {
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| app.show(ui),
+            );
+            frame.textures_delta.clear();
+            click_tool(&ctx, &mut app, Key::Slideshow);
+            assert!(!app.slideshow.state.as_ref().unwrap().is_paused());
+            click_tool(&ctx, &mut app, Key::Pause);
+            assert!(app.slideshow.state.as_ref().unwrap().is_paused());
+            click_tool(&ctx, &mut app, Key::More);
+            canvas_input(&ctx, &mut app, vec![]);
+            let output = canvas_input(&ctx, &mut app, vec![]);
+            for key in [Key::StopSlideshow, Key::SlideInterval, Key::SlideLoop] {
                 let label = text(language, key);
-                assert!(shapes.iter().any(|shape| {
-                    matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == label && screen.contains_rect(t.visual_bounding_rect()))
+                assert!(output.shapes.iter().any(|shape| {
+                    matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == label && shape.clip_rect.intersect(screen).contains_rect(t.visual_bounding_rect()))
                 }), "{label}, fullscreen={fullscreen}");
             }
+            click_tool(&ctx, &mut app, Key::StopSlideshow);
+            assert!(app.slideshow.state.is_none());
         }
     }
+}
+
+#[test]
+fn small_window_slideshow_can_start_from_the_overflow_menu() {
+    use crate::app::tests::click_tool;
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded(&ctx, &album, &["1.pbm", "2.pbm"]);
+    let screen = egui::Rect::from_min_size(Default::default(), egui::vec2(320., 240.));
+    let mut frame = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    frame.textures_delta.clear();
+    click_tool(&ctx, &mut app, Key::More);
+    click_tool(&ctx, &mut app, Key::Slideshow);
+    assert!(!egui::Popup::is_any_open(&ctx));
+    assert!(!app.slideshow.state.as_ref().unwrap().is_paused());
 }

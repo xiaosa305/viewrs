@@ -204,29 +204,4 @@ impl Viewrs {
         self.notice = Some((key, ctx.input(|input| input.time) + 5.0));
         ctx.request_repaint_after(std::time::Duration::from_secs(5));
     }
-
-    pub(super) fn output_buttons(&mut self, ui: &mut egui::Ui) {
-        let language = self.language();
-        let label = |key| text(language, key);
-        if ui
-            .add_enabled(self.editable(), egui::Button::new(label(Key::Export)))
-            .clicked()
-        {
-            self.open_export(ui.ctx());
-        }
-        if ui
-            .add_enabled(self.editable(), egui::Button::new(label(Key::Copy)))
-            .clicked()
-        {
-            self.copy_image(ui.ctx());
-        }
-        let compare = ui.add_enabled(self.editable(), egui::Button::new(label(Key::Compare)));
-        if compare.enabled()
-            && compare.is_pointer_button_down_on()
-            && ui.input(|input| input.pointer.primary_down())
-        {
-            self.comparing = true;
-        }
-        ui.separator();
-    }
 }

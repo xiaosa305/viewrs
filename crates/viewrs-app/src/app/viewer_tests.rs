@@ -253,7 +253,7 @@ fn raw_hold_advances_at_30hz_without_intermediate_decodes_then_settles() {
         let start = ctx.input(|i| i.time) + 1.;
         for tick in 0..=30 {
             let now = start + f64::from(tick) / 30.;
-            raw_frame(&ctx, &mut app, now, Some((key, true)));
+            let output = raw_frame(&ctx, &mut app, now, Some((key, true)));
             let expected = 1 + tick as usize * 1000 / 30 / 80;
             assert!(
                 app.last_title
@@ -262,6 +262,12 @@ fn raw_hold_advances_at_30hz_without_intermediate_decodes_then_settles() {
                 app.last_title
             );
             if tick >= 3 {
+                for label in [
+                    format!("{}.pbm", expected + 1),
+                    format!("{} / 30", expected + 1),
+                ] {
+                    assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==label)),"{label}");
+                }
                 assert_eq!(app.viewer.pending_position, Some(expected));
                 assert!(app.viewer.active_decode.is_none());
                 assert_eq!(app.viewer.decode_after, Some(frame_time(&ctx) + QUIET));

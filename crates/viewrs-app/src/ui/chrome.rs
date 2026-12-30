@@ -59,6 +59,7 @@ pub(crate) fn show(
     fullscreen: bool,
     exit_key: Option<&str>,
     drag: Rect,
+    opacity: f32,
 ) -> Option<Action> {
     let ctx = ui.ctx();
     let screen = ctx.content_rect();
@@ -115,6 +116,12 @@ pub(crate) fn show(
             }
         }
     }
+    if opacity <= 0. {
+        if resize {
+            consume_pointer(ctx, |p| resize_at(screen, p).is_some());
+        }
+        return None;
+    }
     if !fullscreen && enabled && drag.is_positive() {
         let response = egui::Area::new(egui::Id::unique("window-drag"))
             .fixed_pos(drag.min)
@@ -137,6 +144,7 @@ pub(crate) fn show(
         .movable(false)
         .fade_in(false)
         .show(ctx, |ui| {
+            ui.set_opacity(opacity);
             if !enabled {
                 ui.disable();
             }
@@ -144,7 +152,13 @@ pub(crate) fn show(
                 ui.spacing_mut().item_spacing.x = 0.;
                 ui.horizontal(|ui| {
                     let mut button = |icon, key, shortcut: Option<&str>| {
-                        icon_button(ui, theme, icon, false, text(language, key), shortcut).clicked()
+                        let name = text(language, key);
+                        let response = icon_button(ui, theme, icon, false, name, shortcut);
+                        #[cfg(test)]
+                        ui.data_mut(|data| {
+                            data.insert_temp(egui::Id::unique(("window-button", name)), response.id)
+                        });
+                        response.clicked()
                     };
                     if button(Icon::Minimize, Key::Minimize, None) {
                         ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
@@ -175,8 +189,13 @@ pub(crate) fn show(
             || (!fullscreen && drag.contains(p))
             || (resize && resize_at(screen, p).is_some())
     };
+    consume_pointer(ctx, blocked);
+    action
+}
+
+pub(crate) fn consume_pointer(ctx: &egui::Context, blocked: impl Fn(Pos2) -> bool) {
     ctx.input_mut(|i| {
-        let wheel = i.pointer.hover_pos().is_some_and(blocked);
+        let wheel = i.pointer.hover_pos().is_some_and(&blocked);
         i.events.retain(|event| match event {
             egui::Event::PointerButton {
                 pos, pressed: true, ..
@@ -185,7 +204,6 @@ pub(crate) fn show(
             _ => true,
         });
     });
-    action
 }
 
 #[cfg(test)]
@@ -212,6 +230,7 @@ mod tests {
                         false,
                         None,
                         Rect::NOTHING,
+                        1.,
                     );
                     let response = ui.interact(
                         screen,

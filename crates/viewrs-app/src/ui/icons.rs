@@ -18,6 +18,15 @@ pub(crate) enum Icon {
     Fit,
     ActualSize,
     Star,
+    StarFilled,
+    Pause,
+    Stop,
+    Back,
+    Filter,
+    Select,
+    Reset,
+    Confirm,
+    Speed,
     Filmstrip,
     Slideshow,
     Fullscreen,
@@ -148,7 +157,7 @@ impl Icon {
                 dot((9, 7));
                 dot((9, 11));
             }
-            Star => {
+            Star | StarFilled => {
                 let points = [
                     (9, 2),
                     (11, 7),
@@ -161,7 +170,50 @@ impl Icon {
                     (2, 7),
                     (7, 7),
                 ];
-                painter.add(Shape::closed_line(points.map(point).to_vec(), stroke));
+                let vertices = points.map(point);
+                if self == StarFilled {
+                    let mut mesh = egui::Mesh::default();
+                    mesh.colored_vertex(center, color);
+                    for vertex in vertices {
+                        mesh.colored_vertex(vertex, color);
+                    }
+                    for i in 0..10 {
+                        mesh.add_triangle(0, i + 1, (i + 1) % 10 + 1);
+                    }
+                    painter.add(mesh);
+                }
+                painter.add(Shape::closed_line(vertices.to_vec(), stroke));
+            }
+            Pause => {
+                line((6, 3), (6, 15));
+                line((12, 3), (12, 15));
+            }
+            Stop => frame((4, 4), (14, 14), 1),
+            Back => {
+                path(&[(8, 3), (2, 9), (8, 15)]);
+                line((2, 9), (16, 9));
+            }
+            Filter => path(&[(2, 3), (16, 3), (11, 9), (11, 14), (7, 16), (7, 9), (2, 3)]),
+            Select => path(&[
+                (3, 2),
+                (15, 9),
+                (10, 10),
+                (13, 15),
+                (10, 16),
+                (7, 11),
+                (4, 14),
+                (3, 2),
+            ]),
+            Reset => {
+                path(&[(2, 3), (2, 8), (7, 8)]);
+                curve([(2, 8), (5, 2), (16, 2), (16, 9)]);
+                curve([(16, 9), (16, 16), (7, 16), (3, 12)]);
+            }
+            Confirm => path(&[(2, 9), (7, 14), (16, 4)]),
+            Speed => {
+                curve([(3, 14), (2, 2), (16, 2), (15, 14)]);
+                line((9, 12), (12, 8));
+                dot((9, 12));
             }
             Filmstrip => {
                 frame((2, 3), (16, 15), 1);
@@ -353,6 +405,15 @@ mod tests {
             Fit,
             ActualSize,
             Star,
+            StarFilled,
+            Pause,
+            Stop,
+            Back,
+            Filter,
+            Select,
+            Reset,
+            Confirm,
+            Speed,
             Filmstrip,
             Slideshow,
             Fullscreen,

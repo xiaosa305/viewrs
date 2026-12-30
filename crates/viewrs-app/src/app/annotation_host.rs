@@ -6,6 +6,7 @@ use super::{
 
 impl Viewrs {
     pub(super) fn reset_annotation(&mut self) {
+        self.editing_pixels = false;
         self.annotation = AnnotationTools::default();
         self.annotating = false;
     }
@@ -15,6 +16,7 @@ impl Viewrs {
             self.leave_color(ctx, super::color::AfterColor::Annotation(enabled));
             return;
         }
+        self.editing_pixels = false;
         self.inspector.picking = false;
         if enabled && self.needs_snapshot(ctx) {
             self.defer_snapshot(ctx, super::media::SnapshotAction::Annotate);

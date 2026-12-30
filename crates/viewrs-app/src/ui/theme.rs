@@ -33,6 +33,14 @@ fn shadow(alpha: u8) -> Shadow {
 }
 
 impl GlassTheme {
+    pub(crate) fn from_ui(ui: &eframe::egui::Ui) -> Self {
+        if ui.visuals().dark_mode {
+            Self::dark()
+        } else {
+            Self::light()
+        }
+    }
+
     pub(crate) fn dark() -> Self {
         Self {
             canvas: Color32::from_rgb(18, 19, 22),
