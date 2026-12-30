@@ -785,6 +785,78 @@ fn local_edits_support_brush_and_rectangle_and_leave_annotations_unchanged() {
     }
 }
 
+fn icon_center(ctx: &egui::Context, app: &Viewrs, key: Key) -> egui::Pos2 {
+    let label = text(app.language(), key);
+    let id = ctx
+        .data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("icon-button", label))))
+        .unwrap();
+    let response = ctx.read_response(id).unwrap();
+    assert!(response.interact_rect.is_positive(), "{key:?}");
+    response.interact_rect.center()
+}
+
+fn chrome_pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    }
+}
+
+#[test]
+fn chrome_buttons_change_window_and_guard_unsaved_close() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    for (key, maximized, fullscreen, command) in [
+        (
+            Key::Minimize,
+            false,
+            false,
+            ViewportCommand::Minimized(true),
+        ),
+        (
+            Key::Maximize,
+            false,
+            false,
+            ViewportCommand::Maximized(true),
+        ),
+        (Key::Restore, true, false, ViewportCommand::Maximized(false)),
+        (
+            Key::ExitFullscreen,
+            false,
+            true,
+            ViewportCommand::Fullscreen(false),
+        ),
+        (Key::Close, false, true, ViewportCommand::Close),
+    ] {
+        let mut input = egui::RawInput::default();
+        let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+        viewport.maximized = Some(maximized);
+        viewport.fullscreen = Some(fullscreen);
+        let mut output = ctx.run_ui(input.clone(), |ui| app.show(ui));
+        output.textures_delta.clear();
+        let pos = icon_center(&ctx, &app, key);
+        assert!(chrome::controls_rect(ctx.content_rect()).contains(pos));
+        input.events = vec![
+            egui::Event::PointerMoved(pos),
+            chrome_pointer(pos, true),
+            chrome_pointer(pos, false),
+        ];
+        let mut output = ctx.run_ui(input, |ui| app.show(ui));
+        output.textures_delta.clear();
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        if key == Key::Close {
+            assert!(matches!(app.pending, Some(PendingAction::Close)));
+            assert!(app.dirty());
+            assert!(!commands.contains(&command));
+        } else {
+            assert!(commands.contains(&command), "{key:?} {commands:?}");
+        }
+    }
+}
+
 fn tool_position(ctx: &egui::Context, app: &mut Viewrs, key: Key) -> egui::Pos2 {
     let mut output = ctx.run_ui(Default::default(), |ui| app.show(ui));
     output.textures_delta.clear();
@@ -958,6 +1030,56 @@ fn start_text(ctx: &egui::Context, app: &mut Viewrs) {
     assert!(app.annotation.editing());
     frame(ctx, app, None, false);
     canvas_input(ctx, app, vec![egui::Event::Text("Bt+01".into())]);
+}
+
+#[test]
+fn chrome_fullscreen_close_consumes_inline_input_and_preserves_failed_drafts() {
+    for reject in [false, true] {
+        let ctx = egui::Context::default();
+        let album = Album::new();
+        let mut app = annotation_app(&ctx, &album);
+        start_text(&ctx, &mut app);
+        frame(&ctx, &mut app, None, true);
+        if reject {
+            let work = app
+                .viewer
+                .current_image
+                .as_mut()
+                .unwrap()
+                .session
+                .working
+                .as_mut()
+                .unwrap();
+            work.history
+                .set_limits(viewrs_core::HistoryLimits::new(16, None));
+            work.history.mark_saved();
+        }
+        let pos = icon_center(&ctx, &app, Key::Close);
+        assert!(app.canvas_rect.contains(pos));
+        let out = canvas_input(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::Paste("final".repeat(10)),
+                egui::Event::PointerMoved(pos),
+                chrome_pointer(pos, true),
+                chrome_pointer(pos, false),
+            ],
+        );
+        assert!(
+            !out.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&ViewportCommand::Close)
+        );
+        if reject {
+            assert!(app.annotation.editing() && app.pending.is_none());
+            assert_eq!(app.viewer.error, Some(Key::EditBudgetExceeded));
+        } else {
+            assert!(matches!(app.pending, Some(PendingAction::Close)));
+            assert!(app.session().unwrap().annotations().unwrap().annotations().iter().any(
+                |item|matches!(&item.kind, AnnotationKind::TextBox{text,..} if text==&format!("Bt+01{}", "final".repeat(10)))));
+        }
+    }
 }
 
 #[test]
@@ -2576,4 +2698,74 @@ fn saved_and_undone_edits_retain_their_original_icc_mode_across_tab_changes() {
     app.history(&ctx, true);
     settle_workspace(&ctx, &mut app);
     assert!(!app.dirty() && app.session().unwrap().can_undo());
+}
+
+#[test]
+fn chrome_edges_and_drag_commands() {
+    use crate::ui::chrome::{drag_rect, resize_at};
+    use egui::Event::PointerMoved;
+    use egui::{ResizeDirection::*, pos2};
+    let ctx = egui::Context::default();
+    let mut app = Viewrs::new(AppConfig::default(), true, vec![], ctx.clone(), 8192).unwrap();
+    frame(&ctx, &mut app, None, false);
+    let screen = ctx.content_rect();
+    let drag = drag_rect(screen, 120., 500.);
+    assert!(!drag.contains(pos2(119., 25.)) && !drag.contains(pos2(501., 25.)));
+    assert!(drag.contains(pos2(200., 25.)) && !drag.contains(pos2(200., 51.)));
+    assert_eq!(resize_at(screen, pos2(6., 6.)), None);
+    let mut send = |maximized, fullscreen, events| {
+        let mut input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let vp = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+        vp.maximized = Some(maximized);
+        vp.fullscreen = Some(fullscreen);
+        let mut out = ctx.run_ui(input, |ui| app.show(ui));
+        out.textures_delta.clear();
+        out.viewport_output
+            .remove(&egui::ViewportId::ROOT)
+            .unwrap()
+            .commands
+    };
+    send(false, false, vec![]);
+    let p = pos2(340., 30.);
+    send(false, false, vec![PointerMoved(p), chrome_pointer(p, true)]);
+    let moved = pos2(380., 30.);
+    assert!(send(false, false, vec![PointerMoved(moved)]).contains(&ViewportCommand::StartDrag));
+    send(false, false, vec![chrome_pointer(moved, false)]);
+    let click = vec![
+        PointerMoved(p),
+        chrome_pointer(p, true),
+        chrome_pointer(p, false),
+    ];
+    send(false, false, click.clone());
+    assert!(send(false, false, click).contains(&ViewportCommand::Maximized(true)));
+    for (x, y, direction) in [
+        (1., 1., NorthWest),
+        (879., 1., NorthEast),
+        (1., 559., SouthWest),
+        (879., 559., SouthEast),
+        (5., 80., West),
+        (875., 80., East),
+        (40., 5., North),
+        (40., 555., South),
+    ] {
+        let p = pos2(x, y);
+        for (max, full) in [(false, false), (true, false), (false, true)] {
+            let commands = send(
+                max,
+                full,
+                vec![
+                    PointerMoved(p),
+                    chrome_pointer(p, true),
+                    chrome_pointer(p, false),
+                ],
+            );
+            assert_eq!(
+                commands.contains(&ViewportCommand::BeginResize(direction)),
+                !max && !full
+            );
+        }
+    }
 }

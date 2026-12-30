@@ -34,6 +34,8 @@ pub(crate) fn icon_button(
     let (id, allocated) = ui.allocate_space(size);
     let rect = egui::Rect::from_center_size(allocated.center(), size);
     let response = ui.interact(rect, id, Sense::click());
+    #[cfg(test)]
+    ui.data_mut(|data| data.insert_temp(egui::Id::unique(("icon-button", name)), id));
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, response.enabled(), active, name)
     });

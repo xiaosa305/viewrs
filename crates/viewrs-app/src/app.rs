@@ -40,6 +40,7 @@ use eframe::egui::{self, Color32, Key as InputKey, ViewportCommand, WindowLevel}
 use viewrs_core::{AppConfig, Language};
 
 use crate::i18n::{Key, text};
+use crate::ui::{chrome, theme::GlassTheme};
 use annotation::AnnotationTools;
 use canvas::{Action, Background, Canvas};
 use document::EditSession;
@@ -721,7 +722,15 @@ impl Viewrs {
         id: &'static str,
         contents: impl FnOnce(&mut egui::Ui) -> R,
     ) -> R {
+        let screen = ui.ctx().content_rect();
+        let controls = chrome::controls_rect(screen);
+        let width = if screen.height() < 320. && ui.cursor().top() < controls.bottom() {
+            controls.left() - 44. - ui.cursor().left() - crate::ui::theme::ISLAND_GAP
+        } else {
+            ui.available_width()
+        };
         egui::ScrollArea::horizontal()
+            .max_width(width)
             .id_salt(id)
             .show(ui, |ui| ui.horizontal(contents).inner)
             .inner
@@ -820,6 +829,8 @@ impl Viewrs {
         ui.set_style(ctx.global_style());
         let frame = ctx.cumulative_frame_nr();
         let first = *self.first_frame.get_or_insert(frame) == frame;
+        let screen = ctx.content_rect();
+        let controls = chrome::controls_rect(screen);
         let was_editing = self.annotation.editing();
         let was_exporting = self.export.is_some();
         if ctx.current_pass_index() == 0 {
@@ -853,7 +864,7 @@ impl Viewrs {
             }
             if was_editing && (self.close_after_text || !self.paths.is_empty() || ctx.input(|input| {
                 !input.raw.dropped_files.is_empty() || input.events.iter().any(|event|matches!(
-                    event,egui::Event::PointerButton{pressed:true,button:egui::PointerButton::Primary,pos,..} if !self.canvas_rect.contains(*pos)
+                    event,egui::Event::PointerButton{pressed:true,button:egui::PointerButton::Primary,pos,..} if !self.canvas_rect.contains(*pos) || controls.contains(*pos)
                 ))
             })) && !self.finish_inline_input(&ctx) {
                 self.close_after_text = false;
@@ -965,7 +976,52 @@ impl Viewrs {
         {
             ui.disable();
         }
+        let theme = if ui.visuals().dark_mode {
+            GlassTheme::dark()
+        } else {
+            GlassTheme::light()
+        };
+        let exit_key = self
+            .fullscreen
+            .then(|| {
+                self.config
+                    .input
+                    .shortcuts()
+                    .iter()
+                    .find(|(action, _)| *action == viewrs_core::BindableAction::Fullscreen)
+                    .map(|(_, chord)| settings::display_key(self.language(), *chord))
+            })
+            .flatten();
+        let compact = screen.height() < 320. && self.compare.is_none() && !self.showing_gallery();
+        let left = if compact {
+            controls.left() - 44.
+        } else {
+            screen.left()
+        };
+        let drag = chrome::drag_rect(screen, left, controls.left());
+        match chrome::show(
+            ui,
+            &theme,
+            self.language(),
+            self.fullscreen,
+            exit_key.as_deref(),
+            drag,
+        ) {
+            Some(chrome::Action::Close) => {
+                if !self.annotation.editing() {
+                    self.request(&ctx, PendingAction::Close);
+                }
+            }
+            Some(chrome::Action::ExitFullscreen) => self.toggle_fullscreen(&ctx),
+            None => {}
+        }
         if !self.fullscreen {
+            if !compact {
+                egui::Panel::top("chrome-space")
+                    .exact_size(controls.bottom() - screen.top())
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |_| {});
+            }
             self.tab_bar(ui);
             if self.compare.is_none() && !self.showing_gallery() {
                 self.toolbar(ui, &mut action);

@@ -181,7 +181,7 @@ pub(super) fn compare_down(input: &InputBindings, state: &egui::InputState) -> b
     })
 }
 
-fn display_key(language: Language, chord: KeyChord) -> String {
+pub(super) fn display_key(language: Language, chord: KeyChord) -> String {
     let mut keys = Vec::new();
     for (active, key) in [
         (chord.ctrl, Key::Ctrl),
