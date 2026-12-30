@@ -305,6 +305,7 @@ mod packaging_tests {
             r#"New-Item -ItemType File -Path (Join-Path $portable "portable")"#,
             "Compress-Archive -LiteralPath $portable",
             "$artifacts = @($zip)",
+            "Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1",
             r#"$artifacts += Join-Path $output "viewrs-$version-windows-x64-setup.exe""#,
             "Get-FileHash -LiteralPath $artifact -Algorithm SHA256",
             r#"$hash  $([System.IO.Path]::GetFileName($artifact))"#,

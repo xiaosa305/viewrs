@@ -30,7 +30,7 @@ if ($PSBoundParameters.ContainsKey('IsccPath')) {
     }
     $IsccPath = (Resolve-Path -LiteralPath $IsccPath).Path
 } elseif (!$SkipInstaller) {
-    $isccCommand = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue
+    $isccCommand = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($isccCommand) {
         $IsccPath = $isccCommand.Source
     }
