@@ -3,7 +3,7 @@ use crate::ui::{
     chrome,
     icons::Icon,
     theme::{EDGE_MARGIN, GlassTheme, ISLAND_GAP, PILL_HEIGHT},
-    widgets::{glass_island, icon_button},
+    widgets::{delayed_tooltip, glass_island, icon_button},
 };
 use egui::{Rect, vec2};
 
@@ -291,9 +291,13 @@ impl Viewrs {
                                 .selected(active)
                                 .corner_radius(16.)
                                 .truncate();
-                            let response = ui
-                                .add_sized(vec2(tab_width - 32., 32.), button)
-                                .on_hover_text(tab.path.to_string_lossy());
+                            let response = ui.add_sized(vec2(tab_width - 32., 32.), button);
+                            delayed_tooltip(
+                                &response,
+                                &GlassTheme::from_ui(ui),
+                                &tab.path.to_string_lossy(),
+                                None,
+                            );
                             if response.clicked() {
                                 action = Some(PendingAction::Activate(tab.id));
                             }
@@ -318,8 +322,8 @@ impl Viewrs {
             }
         } else {
             let name = self.current_name();
-            ui.add_sized(vec2(available, 32.), egui::Label::new(&name).truncate())
-                .on_hover_text(name);
+            let response = ui.add_sized(vec2(available, 32.), egui::Label::new(&name).truncate());
+            delayed_tooltip(&response, &GlassTheme::from_ui(ui), &name, None);
         }
     }
 
@@ -360,19 +364,30 @@ impl Viewrs {
             (Icon::Eyedropper, Key::Picker, self.inspector.picking),
         ] {
             if self
-                .tool_button(ui, icon, key, active, self.editable())
+                .tool_button(
+                    ui,
+                    icon,
+                    key,
+                    active,
+                    self.editable() || self.original_pinned,
+                )
                 .clicked()
             {
-                self.inspector.open = false;
-                match key {
-                    Key::EditTools if !active => self.begin_pixels(ui.ctx()),
-                    Key::AnnotationTools if !active => self.set_annotating(ui.ctx(), true),
-                    Key::ColorTools if !active => self.begin_color(ui.ctx()),
-                    Key::Picker if !active => self.toggle_picker(ui.ctx()),
-                    Key::ColorTools | Key::Picker => self.parameter_open = !self.parameter_open,
-                    _ => {}
-                }
+                self.switch_mode(ui.ctx(), key, active);
             }
+        }
+    }
+
+    pub(super) fn switch_mode(&mut self, ctx: &egui::Context, key: Key, active: bool) {
+        self.stop_original_preview();
+        self.inspector.open = false;
+        match key {
+            Key::EditTools if !active => self.begin_pixels(ctx),
+            Key::AnnotationTools if !active => self.set_annotating(ctx, true),
+            Key::ColorTools if !active => self.begin_color(ctx),
+            Key::Picker if !active => self.toggle_picker(ctx),
+            Key::ColorTools | Key::Picker => self.parameter_open = !self.parameter_open,
+            _ => {}
         }
     }
 
@@ -393,7 +408,7 @@ impl Viewrs {
             .tool_button(ui, Icon::Info, Key::Inspector, self.inspector.open, true)
             .clicked()
         {
-            self.inspector.open = !self.inspector.open;
+            self.toggle_inspector();
         }
     }
 }
@@ -480,11 +495,11 @@ impl Viewrs {
                         self.request(ui.ctx(), PendingAction::Navigate(InputKey::ArrowLeft));
                     }
                     let pages = format!("{page} / {total}");
-                    ui.add_sized(
+                    let response = ui.add_sized(
                         vec2(72., 32.),
                         egui::Label::new(egui::RichText::new(&pages).monospace()).truncate(),
-                    )
-                    .on_hover_text(pages);
+                    );
+                    delayed_tooltip(&response, &theme, &pages, None);
                     if self
                         .tool_button(ui, Icon::Next, Key::Next, false, ready)
                         .clicked()
@@ -685,38 +700,24 @@ impl Viewrs {
             }
             self.file_menu(ui, None);
         }
-        if ui.button(label(self.canvas.background.label())).clicked() {
-            self.canvas.background.cycle();
-        }
-        if ui
-            .selectable_label(self.on_top, label(Key::OnTop))
-            .clicked()
-        {
+        ui.menu_button(label(Key::Background), |ui| {
+            for color in [
+                super::Background::Checkerboard,
+                super::Background::Black,
+                super::Background::White,
+            ] {
+                if ui
+                    .selectable_value(&mut self.canvas.background, color, label(color.label()))
+                    .clicked()
+                {
+                    ui.close();
+                }
+            }
+        });
+        if self.menu_item(ui, Key::OnTop, true, self.on_top) {
             self.toggle_top(ui.ctx());
         }
-        let switch = if self.has_chinese {
-            Key::SwitchLanguage
-        } else {
-            Key::DisabledSwitch
-        };
-        if ui
-            .add_enabled(
-                self.has_chinese && self.config_ready(),
-                egui::Button::new(label(switch)),
-            )
-            .clicked()
-        {
-            self.switch_language();
-        }
-        if ui
-            .add_enabled(
-                self.config_ready() && self.snapshot_action.is_none() && !self.color.applying,
-                egui::Button::new(label(Key::Settings)),
-            )
-            .clicked()
-        {
-            self.settings.open = true;
-        }
+        self.preferences_menu(ui);
         if loaded {
             self.slideshow_menu(ui);
         }

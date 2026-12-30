@@ -16,6 +16,7 @@ impl Viewrs {
             self.leave_color(ctx, super::color::AfterColor::Annotation(enabled));
             return;
         }
+        self.stop_original_preview();
         self.editing_pixels = false;
         self.inspector.picking = false;
         if enabled && self.needs_snapshot(ctx) {

@@ -39,7 +39,6 @@ pub(crate) enum Icon {
     Info,
     More,
 
-    Edit,
     Annotate,
     Adjust,
     Eyedropper,
@@ -283,23 +282,9 @@ impl Icon {
                     dot((x, 9));
                 }
             }
-            Edit => {
+            Annotate => {
                 path(&[(2, 16), (3, 12), (13, 2), (16, 5), (6, 15), (2, 16)]);
                 line((10, 5), (13, 8));
-            }
-            Annotate => {
-                path(&[
-                    (2, 3),
-                    (16, 3),
-                    (16, 13),
-                    (9, 13),
-                    (5, 16),
-                    (5, 13),
-                    (2, 13),
-                    (2, 3),
-                ]);
-                line((5, 7), (13, 7));
-                line((5, 10), (10, 10));
             }
             Adjust => {
                 for (x, y) in [(4, 6), (9, 12), (14, 7)] {
@@ -444,7 +429,6 @@ mod tests {
             Export,
             Info,
             More,
-            Edit,
             Annotate,
             Adjust,
             Eyedropper,

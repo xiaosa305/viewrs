@@ -79,7 +79,7 @@ impl Viewrs {
         }
     }
 
-    fn finish_edit(&mut self, ctx: &egui::Context) {
+    pub(super) fn finish_edit(&mut self, ctx: &egui::Context) {
         if !self.editable() || self.annotation.editing() {
             return;
         }
@@ -105,7 +105,17 @@ impl Viewrs {
         self.set_annotating(ctx, false);
     }
 
-    fn reset_tool(&mut self, ctx: &egui::Context) {
+    pub(super) fn can_reset_tool(&self) -> bool {
+        if self.annotating {
+            self.annotation.can_reset()
+        } else if self.color.open {
+            self.color.adjustment.changed()
+        } else {
+            self.editing_pixels && self.pixel.can_reset()
+        }
+    }
+
+    pub(super) fn reset_tool(&mut self, ctx: &egui::Context) {
         if self.annotating {
             self.annotation.reset();
         } else if self.color.open {
@@ -113,6 +123,14 @@ impl Viewrs {
             self.preview_color(ctx);
         } else if self.editing_pixels {
             self.pixel.reset();
+        }
+    }
+
+    pub(super) fn toggle_inspector(&mut self) {
+        self.inspector.open = !self.inspector.open;
+        if self.inspector.open {
+            self.pixel.close_card();
+            self.annotation.close_card();
         }
     }
 
@@ -143,11 +161,18 @@ impl Viewrs {
             Icon::Original,
             Key::Compare,
             self.comparing,
-            self.editable(),
+            self.document_ready() && !self.annotation.editing(),
         );
-        if compare.enabled()
+        self.original_button = Some(compare.id);
+        if self.original_pinned && compare.clicked() {
+            self.stop_original_preview();
+        } else if compare.enabled()
             && compare.is_pointer_button_down_on()
-            && ui.input(|i| i.pointer.primary_down())
+            && ui.input(|i| {
+                i.focused
+                    && i.pointer.primary_down()
+                    && !i.events.contains(&egui::Event::WindowFocused(false))
+            })
         {
             self.comparing = true;
         }
@@ -162,11 +187,7 @@ impl Viewrs {
             .tool_button(ui, Icon::Info, Key::Inspector, self.inspector.open, true)
             .clicked()
         {
-            self.inspector.open = !self.inspector.open;
-            if self.inspector.open {
-                self.pixel.close_card();
-                self.annotation.close_card();
-            }
+            self.toggle_inspector();
         }
     }
 
@@ -250,13 +271,7 @@ impl Viewrs {
     }
 
     fn rail_footer(&mut self, ui: &mut egui::Ui) {
-        let changed = if self.annotating {
-            self.annotation.can_reset()
-        } else if self.color.open {
-            self.color.adjustment.changed()
-        } else {
-            self.editing_pixels && self.pixel.can_reset()
-        };
+        let changed = self.can_reset_tool();
         let reset = self.tool_button(
             ui,
             Icon::Reset,

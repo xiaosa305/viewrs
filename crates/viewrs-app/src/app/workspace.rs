@@ -120,7 +120,8 @@ impl Viewrs {
         self.after_pixels = None;
         self.parameter_open = false;
         self.canvas.view = None;
-        self.comparing = false;
+        self.stop_original_preview();
+        egui::Popup::close_id(ctx, egui::Id::unique("canvas-menu"));
     }
 
     pub(super) fn cycle_tab(&mut self, ctx: &egui::Context, backwards: bool) {

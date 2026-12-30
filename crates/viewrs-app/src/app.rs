@@ -17,6 +17,7 @@ mod guard;
 mod inspector;
 mod islands;
 mod media;
+mod menus;
 #[cfg(test)]
 mod optional_tests;
 mod output;
@@ -94,6 +95,8 @@ pub struct Viewrs {
     close_after_text: bool,
     export: Option<export::ExportDialog>,
     comparing: bool,
+    original_pinned: bool,
+    original_button: Option<egui::Id>,
     snapshot_action: Option<media::SnapshotAction>,
     notice: Option<(Key, f64)>,
 }
@@ -141,6 +144,8 @@ impl Viewrs {
             close_after_text: false,
             export: None,
             comparing: false,
+            original_pinned: false,
+            original_button: None,
             snapshot_action: None,
             notice: None,
             first_frame: None,
@@ -252,6 +257,10 @@ impl Viewrs {
     }
 
     fn editable(&self) -> bool {
+        !self.comparing && self.document_ready()
+    }
+
+    fn document_ready(&self) -> bool {
         self.pending.is_none()
             && !self.settings.open
             && !self.color.modal()
@@ -722,12 +731,30 @@ impl Viewrs {
             && !popup
             && self.export.is_none()
             && self.pending.is_none();
-        self.comparing = shortcuts
-            && !self.showing_gallery()
-            && !self.slideshow_shortcut_down(&ctx)
-            && self.editable()
-            && ctx
-                .input(|input| input.focused && settings::compare_down(&self.config.input, input));
+        if self.original_pinned
+            && (!focused
+                || !self.document_ready()
+                || !self.in_editor()
+                || self.showing_gallery()
+                || self.annotation.editing()
+                || (!popup
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, InputKey::Escape))))
+        {
+            self.original_pinned = false;
+        }
+        let held_eye = self
+            .original_button
+            .take()
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|button| button.enabled() && button.is_pointer_button_down_on())
+            && ctx.input(|i| i.pointer.primary_down());
+        self.comparing = self.original_pinned
+            || (held_eye && focused && self.in_editor() && self.document_ready() && !was_editing)
+            || (shortcuts
+                && !self.showing_gallery()
+                && !self.slideshow_shortcut_down(&ctx)
+                && self.document_ready()
+                && ctx.input(|input| settings::compare_down(&self.config.input, input)));
         if ctx.current_pass_index() == 0 && shortcuts && !self.comparing {
             let keys = ctx.input(|input| {
                 input
@@ -819,15 +846,19 @@ impl Viewrs {
                 } else {
                     full
                 };
-                ui.painter()
+                ctx.layer_painter(ui.layer_id())
+                    .with_clip_rect(full)
                     .rect_filled(full, 0, self.canvas.background.fill(ui));
                 let mut content = ui.new_child(egui::UiBuilder::new().max_rect(area));
                 content.set_clip_rect(area);
                 let ui = &mut content;
                 let percent = self.canvas.percent();
                 let preview = self.viewer.transition.is_some();
-                let (response, navigate) = self.canvas.paint(
-                    ui,
+                let response =
+                    ui.allocate_response(ui.available_size(), egui::Sense::click_and_drag());
+                self.canvas_menu(&response, &mut action, was_editing);
+                let navigate = self.canvas.paint(
+                    &response,
                     self.viewer
                         .transition
                         .as_ref()

@@ -955,7 +955,7 @@ pub fn text(language: Language, key: Key) -> &'static str {
         Key::Yellow => ("黄色", "Yellow"),
         Key::Blue => ("蓝色", "Blue"),
         Key::Export => ("导出", "Export"),
-        Key::Copy => ("复制", "Copy"),
+        Key::Copy => ("复制图像", "Copy image"),
         Key::Slideshow => ("幻灯片", "Slideshow"),
         Key::SlideInterval => ("间隔（秒）", "Interval (s)"),
         Key::SlideLoop => ("循环播放", "Loop slideshow"),
