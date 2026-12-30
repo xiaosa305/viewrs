@@ -25,6 +25,7 @@ impl Viewrs {
         {
             return;
         }
+        self.stop_original_preview();
         self.exit_compare(ctx);
         if self.stars.writing()
             && matches!(

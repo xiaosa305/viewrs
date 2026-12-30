@@ -1,3 +1,4 @@
+use crate::ui::{icons::Icon, theme::GlassTheme, widgets::icon_button};
 mod resize;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,21 @@ enum Tool {
     Blur,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+struct Brush {
+    enabled: bool,
+    radius: u32,
+}
+
+impl Default for Brush {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            radius: 12,
+        }
+    }
+}
+
 struct Drag {
     start: ImagePoint,
     handle: Option<(PixelRect, i8, i8)>,
@@ -28,11 +44,13 @@ pub(super) struct PixelTools {
     tool: Tool,
     aspect: AspectRatio,
     resize: Option<Resize>,
+    resize_applying: bool,
+    card: bool,
     selection: Option<PixelRect>,
     drag: Option<Drag>,
-    brush: bool,
+    mosaic_brush: Brush,
+    blur_brush: Brush,
     points: Vec<ImagePoint>,
-    brush_radius: u32,
     block_size: u32,
     blur_radius: u32,
 }
@@ -43,11 +61,13 @@ impl Default for PixelTools {
             tool: Tool::Browse,
             aspect: AspectRatio::Free,
             resize: None,
+            resize_applying: false,
+            card: false,
             selection: None,
             drag: None,
-            brush: false,
+            mosaic_brush: Default::default(),
+            blur_brush: Default::default(),
             points: Vec::new(),
-            brush_radius: 12,
             block_size: 12,
             blur_radius: 6,
         }
@@ -60,7 +80,7 @@ impl PixelTools {
     }
 
     pub fn modal(&self) -> bool {
-        self.resize.is_some()
+        self.resize.is_some() && !self.resize_applying
     }
 
     pub fn sync_resize(&mut self, size: ImageSize) {
@@ -82,49 +102,145 @@ impl PixelTools {
         self.points.clear();
     }
 
-    pub fn toolbar(
-        &mut self,
-        ui: &mut egui::Ui,
-        lang: Language,
-        size: ImageSize,
-    ) -> Option<EditRequest> {
-        let label = |key| text(lang, key);
-        for (tool, key) in [
-            (Tool::Browse, Key::Browse),
-            (Tool::Crop, Key::Crop),
-            (Tool::Mosaic, Key::Mosaic),
-            (Tool::Blur, Key::Blur),
-        ] {
-            if ui
-                .selectable_value(&mut self.tool, tool, label(key))
-                .changed()
-            {
-                self.clear_selection();
-            }
+    pub fn start_crop(&mut self) {
+        if self.tool != Tool::Crop {
+            self.clear_selection();
+            self.tool = Tool::Crop;
         }
-        ui.separator();
-        for (key, request) in [
-            (Key::RotateRight, EditRequest::Rotate(QuarterTurn::Cw90)),
-            (Key::RotateLeft, EditRequest::Rotate(QuarterTurn::Ccw90)),
-            (Key::FlipHorizontal, EditRequest::Flip(FlipAxis::Horizontal)),
-            (Key::FlipVertical, EditRequest::Flip(FlipAxis::Vertical)),
-        ] {
-            if ui.button(label(key)).clicked() {
-                return Some(request);
-            }
-        }
-        if ui.button(label(Key::Resize)).clicked() {
-            self.resize = Some(Resize::new(size));
-        }
-        None
+        self.card = true;
     }
 
-    pub fn parameters(
+    pub fn card_open(&self) -> bool {
+        self.card && self.active() && !self.modal()
+    }
+
+    pub fn close_card(&mut self) {
+        self.card = false;
+    }
+
+    pub fn card_title(&self) -> Key {
+        match self.tool {
+            Tool::Browse => Key::Browse,
+            Tool::Crop => Key::Crop,
+            Tool::Mosaic => Key::Mosaic,
+            Tool::Blur => Key::Blur,
+        }
+    }
+
+    pub fn can_reset(&self) -> bool {
+        let defaults = Self::default();
+        self.drag.is_some()
+            || self.selection.is_some()
+            || match self.tool {
+                Tool::Browse => false,
+                Tool::Crop => self.aspect != defaults.aspect,
+                Tool::Mosaic => {
+                    self.mosaic_brush != defaults.mosaic_brush
+                        || self.block_size != defaults.block_size
+                }
+                Tool::Blur => {
+                    self.blur_brush != defaults.blur_brush
+                        || self.blur_radius != defaults.blur_radius
+                }
+            }
+    }
+
+    pub fn reset(&mut self) {
+        let defaults = Self::default();
+        self.clear_selection();
+        match self.tool {
+            Tool::Browse => {}
+            Tool::Crop => self.aspect = defaults.aspect,
+            Tool::Mosaic => {
+                self.mosaic_brush = defaults.mosaic_brush;
+                self.block_size = defaults.block_size;
+            }
+            Tool::Blur => {
+                self.blur_brush = defaults.blur_brush;
+                self.blur_radius = defaults.blur_radius;
+            }
+        }
+    }
+
+    pub fn confirm(&self, size: ImageSize) -> Result<Option<EditRequest>, Key> {
+        if self.tool == Tool::Crop && self.selection.is_some() {
+            let crop = self.crop(size).ok_or(Key::InvalidCrop)?;
+            return Ok(Some(EditRequest::Crop(crop)));
+        }
+        Ok(None)
+    }
+
+    pub fn rail(
         &mut self,
         ui: &mut egui::Ui,
         lang: Language,
         size: ImageSize,
     ) -> Option<EditRequest> {
+        let theme = GlassTheme::from_ui(ui);
+        let button = |ui: &mut egui::Ui, icon, key, active| {
+            icon_button(ui, &theme, icon, active, text(lang, key), None).clicked()
+        };
+        if button(ui, Icon::Crop, Key::Crop, self.tool == Tool::Crop) {
+            if self.tool == Tool::Crop && self.card {
+                self.close_card();
+            } else {
+                self.start_crop();
+            }
+        }
+        let mut action = None;
+        for (icon, key, request) in [
+            (
+                Icon::RotateLeft,
+                Key::RotateLeft,
+                EditRequest::Rotate(QuarterTurn::Ccw90),
+            ),
+            (
+                Icon::RotateRight,
+                Key::RotateRight,
+                EditRequest::Rotate(QuarterTurn::Cw90),
+            ),
+            (
+                Icon::FlipHorizontal,
+                Key::FlipHorizontal,
+                EditRequest::Flip(FlipAxis::Horizontal),
+            ),
+            (
+                Icon::FlipVertical,
+                Key::FlipVertical,
+                EditRequest::Flip(FlipAxis::Vertical),
+            ),
+        ] {
+            if button(ui, icon, key, false) {
+                action = Some(request);
+            }
+        }
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(24., 12.), egui::Sense::hover());
+        ui.painter().hline(
+            rect.x_range(),
+            rect.center().y,
+            ui.visuals().widgets.noninteractive.bg_stroke,
+        );
+        for (tool, icon, key) in [
+            (Tool::Mosaic, Icon::Mosaic, Key::Mosaic),
+            (Tool::Blur, Icon::Blur, Key::Blur),
+        ] {
+            if button(ui, icon, key, self.tool == tool) {
+                if self.tool == tool {
+                    self.card = !self.card;
+                } else {
+                    self.clear_selection();
+                    self.tool = tool;
+                    self.card = true;
+                }
+            }
+        }
+        if button(ui, Icon::Resize, Key::Resize, self.modal()) {
+            self.resize = Some(Resize::new(size));
+        }
+        action
+    }
+
+    pub fn parameters(&mut self, ui: &mut egui::Ui, lang: Language, size: ImageSize) {
         let label = |key| text(lang, key);
         if self.tool == Tool::Crop {
             use AspectRatio::*;
@@ -149,37 +265,42 @@ impl PixelTools {
                         ui.selectable_value(&mut self.aspect, aspect, name(aspect));
                     }
                 });
-            let crop = self.crop(size);
-            if ui
-                .add_enabled(crop.is_some(), egui::Button::new(label(Key::ApplyCrop)))
-                .clicked()
-            {
-                return self.key(egui::Key::Enter, size);
-            }
-            if let Some(rect) = crop {
+            if let Some(rect) = self.crop(size) {
                 ui.label(format!("{} x {}", rect.width, rect.height));
             }
         } else {
-            ui.selectable_value(&mut self.brush, false, label(Key::Rectangle));
-            ui.selectable_value(&mut self.brush, true, label(Key::Brush));
-            let (key, amount, min) = if self.tool == Tool::Mosaic {
-                (Key::BlockSize, &mut self.block_size, 2)
+            let (key, amount, min, brush) = if self.tool == Tool::Mosaic {
+                (
+                    Key::BlockSize,
+                    &mut self.block_size,
+                    2,
+                    &mut self.mosaic_brush,
+                )
             } else {
-                (Key::BlurRadius, &mut self.blur_radius, 1)
+                (
+                    Key::BlurRadius,
+                    &mut self.blur_radius,
+                    1,
+                    &mut self.blur_brush,
+                )
             };
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut brush.enabled, false, label(Key::Rectangle));
+                ui.selectable_value(&mut brush.enabled, true, label(Key::Brush));
+            });
             let name = ui.label(label(key));
             ui.add(egui::DragValue::new(amount).range(min..=256))
                 .labelled_by(name.id);
-            if self.brush {
+            if brush.enabled {
                 let name = ui.label(label(Key::BrushRadius));
-                ui.add(egui::DragValue::new(&mut self.brush_radius).range(1..=512))
+                ui.add(egui::DragValue::new(&mut brush.radius).range(1..=512))
                     .labelled_by(name.id);
             }
         }
-        if ui.button(label(Key::Cancel)).clicked() {
-            self.key(egui::Key::Escape, size);
-        }
-        None
+    }
+
+    pub fn restore_resize(&mut self) {
+        self.resize_applying = false;
     }
 
     pub fn dialog(
@@ -190,7 +311,9 @@ impl PixelTools {
         max_dimension: u32,
     ) -> Option<EditRequest> {
         let (close, request) = self.resize.as_mut()?.show(ctx, lang, size, max_dimension);
-        if close {
+        if request.is_some() {
+            self.resize_applying = true;
+        } else if close {
             self.resize = None;
         }
         request
@@ -200,25 +323,28 @@ impl PixelTools {
         constrain_crop(self.selection?, size, self.aspect).ok()
     }
 
-    pub fn key(&mut self, key: egui::Key, size: ImageSize) -> Option<EditRequest> {
-        let request = match key {
-            egui::Key::Escape => None,
-            egui::Key::Enter if self.tool == Tool::Crop => {
-                Some(EditRequest::Crop(self.crop(size)?))
-            }
-            _ => return None,
-        };
+    pub fn cancel(&mut self) {
         self.clear_selection();
         self.tool = Tool::Browse;
-        request
+        self.close_card();
     }
 
-    fn brushing(&self) -> bool {
-        self.brush && matches!(self.tool, Tool::Mosaic | Tool::Blur)
+    fn brush_radius(&self) -> Option<u32> {
+        let brush = match self.tool {
+            Tool::Mosaic => self.mosaic_brush,
+            Tool::Blur => self.blur_brush,
+            _ => return None,
+        };
+        brush.enabled.then_some(brush.radius)
     }
 
-    fn begin(&mut self, point: ImagePoint, size: ImageSize, scale: f64) {
-        let handle = if self.tool == Tool::Crop
+    fn handle_at(
+        &self,
+        point: ImagePoint,
+        size: ImageSize,
+        scale: f64,
+    ) -> Option<(PixelRect, i8, i8)> {
+        if self.tool == Tool::Crop
             && let Some(rect) = self.crop(size)
         {
             handles(rect)
@@ -230,7 +356,11 @@ impl PixelTools {
                 .map(|(_, x, y)| (rect, x, y))
         } else {
             None
-        };
+        }
+    }
+
+    fn begin(&mut self, point: ImagePoint, size: ImageSize, scale: f64) {
+        let handle = self.handle_at(point, size, scale);
         if handle.is_none()
             && (point.x < 0.0
                 || point.y < 0.0
@@ -253,15 +383,19 @@ impl PixelTools {
 
     fn extend(&mut self, point: ImagePoint, size: ImageSize) {
         let Some(drag) = &self.drag else { return };
-        if self.brushing() {
+        if self.brush_radius().is_some() {
             if self.points.last() != Some(&point) {
                 self.points.push(point);
             }
             return;
         }
-        let point = ImagePoint {
-            x: point.x.clamp(0.0, size.width.into()),
-            y: point.y.clamp(0.0, size.height.into()),
+        let point = if drag.handle.is_some() {
+            point
+        } else {
+            ImagePoint {
+                x: point.x.clamp(0.0, size.width.into()),
+                y: point.y.clamp(0.0, size.height.into()),
+            }
         };
         let (a, b) = if let Some((rect, x, y)) = drag.handle {
             let mut a = ImagePoint {
@@ -322,10 +456,10 @@ impl PixelTools {
         if self.tool == Tool::Crop {
             return None;
         }
-        let region = if self.brushing() {
+        let region = if let Some(radius) = self.brush_radius() {
             PixelRegion::BrushStroke {
                 points: std::mem::take(&mut self.points),
-                radius: self.brush_radius.into(),
+                radius: radius.into(),
             }
         } else {
             PixelRegion::Rect(self.selection.take()?)
@@ -363,7 +497,10 @@ impl PixelTools {
                         } => {
                             let Some(point) = to_image(pos) else { continue };
                             if pressed {
-                                if canvas.contains(pos) {
+                                if canvas.contains(pos)
+                                    || (canvas.expand(6.).contains(pos)
+                                        && self.handle_at(point, size, transform.scale()).is_some())
+                                {
                                     self.begin(point, size, transform.scale());
                                 }
                             } else {
@@ -395,14 +532,14 @@ impl PixelTools {
         let painter = ui.painter_at(canvas.intersect(area));
         let accent = Color32::from_rgb(55, 175, 255);
         let fill = accent.gamma_multiply(0.35);
-        if self.brushing() {
+        if let Some(radius) = self.brush_radius() {
             let points = self
                 .points
                 .iter()
                 .copied()
                 .filter_map(project)
                 .collect::<Vec<_>>();
-            let radius = (f64::from(self.brush_radius) * transform.scale()) as f32;
+            let radius = (f64::from(radius) * transform.scale()) as f32;
             if let Some(&last) = points.last() {
                 painter.circle_filled(last, radius, fill);
                 painter.add(egui::Shape::line(points, Stroke::new(radius * 2.0, fill)));
@@ -430,7 +567,10 @@ impl PixelTools {
                 egui::StrokeKind::Inside,
             );
             if self.tool == Tool::Crop {
-                let painter = ui.painter_at(canvas);
+                let painter = ui
+                    .ctx()
+                    .layer_painter(ui.layer_id())
+                    .with_clip_rect(canvas.expand(5.));
                 for (point, _, _) in handles(rect) {
                     painter.circle(
                         project(point)?,

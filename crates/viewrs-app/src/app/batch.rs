@@ -1,3 +1,4 @@
+use crate::ui::{theme::GlassTheme, widgets::delayed_tooltip};
 mod form;
 mod target;
 #[cfg(test)]
@@ -356,9 +357,9 @@ impl Dialog {
                                     .unwrap_or_else(|| &p.warnings[index - p.errors.len()]);
                                 let name = path.file_name().unwrap_or_default().to_string_lossy();
                                 let message = format!("{}  {}", name, label(*reason));
-                                ui.add(egui::Label::new(message).truncate()).on_hover_text(
-                                    format!("{}\n{}", path.display(), label(*reason)),
-                                );
+                                let row = ui.add(egui::Label::new(message).truncate());
+                                let details = format!("{}\n{}", path.display(), label(*reason));
+                                delayed_tooltip(&row, &GlassTheme::from_ui(ui), &details, None);
                             }
                         },
                     );
@@ -419,8 +420,13 @@ fn path_list(ui: &mut egui::Ui, paths: &[PathBuf], height: f32) {
         .show_rows(ui, row, paths.len(), |ui, rows| {
             for path in &paths[rows] {
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                ui.add(egui::Label::new(name).truncate())
-                    .on_hover_text(path.to_string_lossy());
+                let row = ui.add(egui::Label::new(name).truncate());
+                delayed_tooltip(
+                    &row,
+                    &GlassTheme::from_ui(ui),
+                    &path.to_string_lossy(),
+                    None,
+                );
             }
         });
 }

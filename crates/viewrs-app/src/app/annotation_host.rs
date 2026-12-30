@@ -6,6 +6,7 @@ use super::{
 
 impl Viewrs {
     pub(super) fn reset_annotation(&mut self) {
+        self.editing_pixels = false;
         self.annotation = AnnotationTools::default();
         self.annotating = false;
     }
@@ -15,6 +16,8 @@ impl Viewrs {
             self.leave_color(ctx, super::color::AfterColor::Annotation(enabled));
             return;
         }
+        self.stop_original_preview();
+        self.editing_pixels = false;
         self.inspector.picking = false;
         if enabled && self.needs_snapshot(ctx) {
             self.defer_snapshot(ctx, super::media::SnapshotAction::Annotate);
@@ -105,19 +108,6 @@ impl Viewrs {
             return !self.annotation.editing();
         }
         self.commit_text(ctx)
-    }
-
-    pub(super) fn annotation_bar(&mut self, ui: &mut egui::Ui) {
-        let lang = self.language();
-        Self::tool_row(ui, "annotation", |ui| self.annotation.toolbar(ui, lang));
-        let command = Self::tool_row(ui, "annotation-properties", |ui| {
-            ui.set_min_height(ui.spacing().interact_size.y);
-            let doc = self.viewer.current_image.as_ref()?.session.annotations()?;
-            self.annotation.parameters(ui, lang, doc)
-        });
-        if let Some(command) = command {
-            self.annotate(ui.ctx(), command);
-        }
     }
 
     pub(super) fn annotation_canvas(&mut self, ui: &mut egui::Ui, canvas: egui::Rect) {

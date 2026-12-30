@@ -64,6 +64,7 @@ fn main() -> eframe::Result {
     };
     let title = i18n::text(language, i18n::Key::Title);
     let mut viewport = egui::ViewportBuilder::default()
+        .with_decorations(false)
         .with_title(title)
         .with_inner_size([880.0, 560.0])
         .with_min_inner_size([320.0, 240.0]);

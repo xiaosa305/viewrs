@@ -194,6 +194,7 @@ impl LoadedImage {
 pub(super) struct Inspector {
     pub(super) open: bool,
     pub(super) picking: bool,
+    sample: Option<PixelSample>,
     histogram: Histogram,
     exif: exif::ExifPanel,
     copy: Option<Task<()>>,
@@ -203,57 +204,73 @@ pub(super) struct Inspector {
 impl Inspector {
     pub(super) fn release_image(&mut self, ctx: &egui::Context) {
         self.picking = false;
+        self.sample = None;
         self.histogram.update(ctx, None);
         self.exif.update(ctx, None);
+    }
+
+    pub(super) fn update(
+        &mut self,
+        ctx: &egui::Context,
+        source: Option<CommittedPixels>,
+        image: Option<&LoadedImage>,
+    ) {
+        let exif_source = image
+            .filter(|image| !image.session.exif_removed)
+            .map(|image| &image.session.source);
+        self.exif.update(ctx, exif_source);
+        self.histogram.update(ctx, source.filter(|_| self.open));
     }
 
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
         language: Language,
-        source: Option<CommittedPixels>,
         playing: bool,
         image: Option<&LoadedImage>,
         can_strip: bool,
     ) -> bool {
-        let exif_source = image
-            .filter(|image| !image.session.exif_removed)
-            .map(|image| &image.session.source);
-        self.exif.update(ui.ctx(), exif_source);
-        self.histogram
-            .update(ui.ctx(), source.filter(|_| self.open));
-        if !self.open {
-            return false;
+        if let Some(image) = image {
+            ui.label(text(language, image.profile_label()));
         }
-        let width = (ui.available_width() * 0.46).min(288.0);
-        egui::Panel::right("inspector")
-            .resizable(false)
-            .exact_size(width)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .show(ui, |ui| {
-                        ui.heading(text(language, Key::Inspector));
-                        if let Some(image) = image {
-                            ui.label(text(language, image.profile_label()));
-                        }
-                        ui.separator();
-                        self.histogram.draw(ui, language, playing);
-                        ui.separator();
-                        self.exif.draw(ui, language, can_strip)
-                    })
-                    .inner
-            })
-            .inner
+        ui.separator();
+        self.histogram.draw(ui, language, playing);
+        ui.separator();
+        self.exif.draw(ui, language, can_strip)
+    }
+
+    pub(super) fn start_picking(&mut self) {
+        self.picking = true;
+        self.sample = None;
+    }
+
+    pub(super) fn picker_card(&self, ui: &mut egui::Ui, language: Language) {
+        if let Some(sample) = self.sample {
+            Self::sample_details(ui, language, sample);
+        }
+        ui.label(text(language, Key::PickerHint));
+    }
+
+    fn sample_details(ui: &mut egui::Ui, language: Language, sample: PixelSample) {
+        let [r, g, b, _] = sample.rgba;
+        ui.horizontal(|ui| {
+            let (swatch, _) = ui.allocate_exact_size(egui::Vec2::splat(22.), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(swatch, 3., Color32::from_rgb(r, g, b));
+            ui.monospace(format!("({}, {})", sample.x, sample.y));
+        });
+        ui.monospace(format!("{} ({r}, {g}, {b})", text(language, Key::Rgb)));
+        ui.monospace(format!("{}  {}", sample.hex_rgb(), sample.hex_rgba()));
     }
 
     pub(super) fn pick(
         &mut self,
-        ui: &mut egui::Ui,
         response: &egui::Response,
         transform: &ViewportTransform,
         source: CommittedPixels,
         display_size: ImageSize,
         language: Language,
+        show_tooltip: bool,
     ) {
         let Some(pos) = response.hover_pos() else {
             return;
@@ -263,22 +280,17 @@ impl Inspector {
         else {
             return;
         };
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-        let [r, g, b, _] = sample.rgba;
-        egui::Tooltip::for_widget(response)
-            .at_pointer()
-            .gap(14.0)
-            .show(|ui| {
-                ui.horizontal(|ui| {
-                    let (swatch, _) =
-                        ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(swatch, 3.0, Color32::from_rgb(r, g, b));
-                    ui.monospace(format!("({}, {})", sample.x, sample.y));
-                });
-                ui.monospace(format!("{} ({r}, {g}, {b})", text(language, Key::Rgb)));
-                ui.monospace(format!("{}  {}", sample.hex_rgb(), sample.hex_rgba()));
-            });
+        response.ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+        if self.sample != Some(sample) {
+            self.sample = Some(sample);
+            response.ctx.request_repaint();
+        }
+        if show_tooltip {
+            egui::Tooltip::for_widget(response)
+                .at_pointer()
+                .gap(14.)
+                .show(|ui| Self::sample_details(ui, language, sample));
+        }
         self.copy_on_click(response, sample, System::copy_text_to_clipboard);
     }
 
@@ -454,6 +466,69 @@ mod tests {
         assert_eq!(sample(0.0, 1.9), None);
         assert_eq!(sample(0.0, 8.0), None);
         assert_eq!(sample(f32::NAN, 4.0), None);
+    }
+
+    #[test]
+    fn collapsed_picker_shows_the_current_pixel_immediately_inside_a_small_window() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320., 240.));
+        let size = ImageSize {
+            width: 320,
+            height: 160,
+        };
+        let transform = ViewportTransform::fit(
+            size,
+            ViewportSize {
+                width: 320.,
+                height: 240.,
+            },
+            FitMode::Contain,
+            Default::default(),
+        )
+        .unwrap();
+        let mut inspector = Inspector::default();
+        inspector.start_picking();
+        let mut frame = |x, show_tooltip| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(x, 120.))],
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.allocate_rect(screen, egui::Sense::click_and_drag());
+                    inspector.pick(
+                        &response,
+                        &transform,
+                        edited(42),
+                        size,
+                        Language::EnUs,
+                        show_tooltip,
+                    );
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| {
+                    if let egui::Shape::Text(t) = shape.shape {
+                        assert!(screen.contains_rect(t.visual_bounding_rect()));
+                        Some(t.galley.text().to_owned())
+                    } else {
+                        None
+                    }
+                })
+                .collect::<Vec<_>>()
+        };
+        frame(10., false);
+        frame(10., true);
+        let left = frame(10., true);
+        assert!(left.iter().any(|t| t == "(0, 0)"), "{left:?}");
+        assert!(left.iter().any(|t| t.contains("(42, 0, 0)")));
+        assert!(left.iter().any(|t| t.contains("#2A0000FF")));
+        assert!(frame(310., true).iter().any(|t| t == "(1, 0)"));
+        assert!(frame(310., false).is_empty());
     }
 
     #[test]

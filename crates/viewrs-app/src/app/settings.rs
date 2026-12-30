@@ -1,4 +1,5 @@
 use super::{InputKey, Key, Language, Viewrs, egui, persistence::Persistence, text};
+use crate::ui::{theme::GlassTheme, widgets::delayed_tooltip};
 use viewrs_core::{
     BindableAction as Binding, ExternalOpenMode, InputBindings, InstanceMode, Key as ConfigKey,
     KeyChord, ThemeMode, WheelBehavior,
@@ -181,6 +182,28 @@ pub(super) fn compare_down(input: &InputBindings, state: &egui::InputState) -> b
     })
 }
 
+fn supported_shortcut(action: Binding, key: KeyChord) -> bool {
+    !(key.ctrl
+        && !key.alt
+        && !key.shift
+        && (matches!(key.key, ConfigKey::W | ConfigKey::X | ConfigKey::V)
+            || (action == Binding::Compare && key.key == ConfigKey::C)))
+}
+
+pub(super) fn shortcut(input: &InputBindings, language: Language, key: Key) -> Option<String> {
+    let key = match key {
+        Key::Export => Key::SaveAs,
+        Key::ExitFullscreen => Key::Fullscreen,
+        _ => key,
+    };
+    let (binding, _) = ACTIONS.iter().find(|(_, label)| *label == key)?;
+    input
+        .shortcuts()
+        .iter()
+        .find(|(action, chord)| action == binding && supported_shortcut(*action, *chord))
+        .map(|(_, chord)| display_key(language, *chord))
+}
+
 fn display_key(language: Language, chord: KeyChord) -> String {
     let mut keys = Vec::new();
     for (active, key) in [
@@ -201,6 +224,7 @@ fn display_key(language: Language, chord: KeyChord) -> String {
 #[derive(Default)]
 pub(super) struct Settings {
     pub open: bool,
+    focus_updates: bool,
     recording: Option<Binding>,
     error: Option<Key>,
 }
@@ -231,13 +255,7 @@ impl Settings {
             egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_) => None,
             _ => return false,
         };
-        let Some(key) = key.filter(|key| {
-            !(key.ctrl
-                && !key.alt
-                && !key.shift
-                && (matches!(key.key, ConfigKey::W | ConfigKey::X | ConfigKey::V)
-                    || (action == Binding::Compare && key.key == ConfigKey::C)))
-        }) else {
+        let Some(key) = key.filter(|key| supported_shortcut(action, *key)) else {
             self.error = Some(Key::UnsupportedChord);
             return false;
         };
@@ -323,6 +341,69 @@ impl Viewrs {
         ctx.request_repaint();
     }
 
+    fn theme_choices(&mut self, ui: &mut egui::Ui) -> bool {
+        let language = self.language();
+        let mut changed = false;
+        for (theme, key) in [
+            (ThemeMode::System, Key::System),
+            (ThemeMode::Light, Key::Light),
+            (ThemeMode::Dark, Key::Dark),
+        ] {
+            changed |= ui
+                .selectable_value(&mut self.config.theme, theme, text(language, key))
+                .changed();
+        }
+        changed
+    }
+
+    pub(super) fn preferences_menu(&mut self, ui: &mut egui::Ui) {
+        let language = self.language();
+        let label = |key| text(language, key);
+        let ready = self.config_ready();
+        let switch = if self.has_chinese {
+            Key::SwitchLanguage
+        } else {
+            Key::DisabledSwitch
+        };
+        if ui
+            .add_enabled(self.has_chinese && ready, egui::Button::new(label(switch)))
+            .clicked()
+        {
+            self.switch_language();
+            ui.ctx().request_repaint();
+            ui.close();
+        }
+        let can_open = ready && self.snapshot_action.is_none() && !self.color.applying;
+        if ui
+            .add_enabled(can_open, egui::Button::new(label(Key::Settings)))
+            .clicked()
+        {
+            self.settings.open = true;
+            ui.close();
+        }
+        ui.add_enabled_ui(ready, |ui| {
+            ui.menu_button(label(Key::Theme), |ui| {
+                if self.theme_choices(ui) {
+                    self.apply_theme(ui.ctx());
+                    self.save_config();
+                    ui.ctx().request_repaint();
+                    ui.close();
+                }
+            });
+        });
+        if ui
+            .add_enabled(can_open, egui::Button::new(label(Key::CheckUpdates)))
+            .clicked()
+        {
+            self.settings.open = true;
+            self.settings.focus_updates = true;
+            if self.updates.status != Status::Checking {
+                self.updates.check(ui.ctx());
+            }
+            ui.close();
+        }
+    }
+
     pub(super) fn settings_dialog(&mut self, ctx: &egui::Context) {
         let language = self.language();
         let label = |key| text(language, key);
@@ -399,15 +480,7 @@ impl Viewrs {
                     }
                     ui.horizontal_wrapped(|ui| {
                         ui.label(label(Key::Theme));
-                        for (theme, key) in [
-                            (ThemeMode::Dark, Key::Dark),
-                            (ThemeMode::Light, Key::Light),
-                            (ThemeMode::System, Key::System),
-                        ] {
-                            changed |= ui
-                                .selectable_value(&mut self.config.theme, theme, label(key))
-                                .changed();
-                        }
+                        changed |= self.theme_choices(ui);
                     });
                     if ui
                         .add_enabled(
@@ -476,7 +549,7 @@ impl Viewrs {
                             label(Key::AutoUpdateCheck),
                         )
                         .changed();
-                    ui.horizontal_wrapped(|ui| {
+                    let updates = ui.horizontal_wrapped(|ui| {
                         if ui
                             .add_enabled(
                                 self.updates.status != Status::Checking,
@@ -523,6 +596,12 @@ impl Viewrs {
                             }
                         }
                     });
+                    if std::mem::take(&mut self.settings.focus_updates) {
+                        updates.response.scroll_to_me_animation(
+                            Some(egui::Align::Center),
+                            egui::style::ScrollAnimation::none(),
+                        );
+                    }
                     if let Some(error) = self.launcher.failure {
                         ui.label(label(error));
                     }
@@ -584,12 +663,15 @@ impl Viewrs {
                             } else {
                                 chords.first().map_or(label(Key::Unbound), String::as_str)
                             };
-                            if ui
-                                .button(caption)
-                                .labelled_by(name.id)
-                                .on_hover_text(chords.join(" / "))
-                                .clicked()
-                            {
+                            let button = ui.button(caption).labelled_by(name.id);
+                            let aliases = chords.join(" / ");
+                            delayed_tooltip(
+                                &button,
+                                &GlassTheme::from_ui(ui),
+                                label(key),
+                                Some(&aliases),
+                            );
+                            if button.clicked() {
                                 self.settings.recording = (!active).then_some(action);
                                 self.settings.error = None;
                             }
@@ -623,11 +705,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn shortcut_uses_the_live_binding_but_never_advertises_reserved_tab_close() {
+        let mut input = InputBindings::default();
+        let custom = chord(InputKey::F4, egui::Modifiers::SHIFT).unwrap();
+        input.rebind(Binding::SaveAs, custom).unwrap();
+        assert_eq!(
+            shortcut(&input, Language::EnUs, Key::Export).as_deref(),
+            Some("Shift+F4")
+        );
+        let reserved = chord(InputKey::W, egui::Modifiers::CTRL).unwrap();
+        input.rebind(Binding::SaveAs, reserved).unwrap();
+        assert!(shortcut(&input, Language::EnUs, Key::Export).is_none());
+        assert_eq!(input.action_for(reserved), Some(Binding::SaveAs));
+    }
+
+    #[test]
+    fn overflow_theme_submenu_applies_light_dark_and_system_without_switching_language() {
+        use crate::app::tests::{Album, click_tool, loaded_app};
+        let ctx = egui::Context::default();
+        let album = Album::new();
+        let mut app = loaded_app(&ctx, &album);
+        app.switch_language();
+        let language = app.language();
+        for (key, theme) in [
+            (Key::Light, ThemeMode::Light),
+            (Key::Dark, ThemeMode::Dark),
+            (Key::System, ThemeMode::System),
+        ] {
+            click_tool(&ctx, &mut app, Key::More);
+            click_tool(&ctx, &mut app, Key::Theme);
+            click_tool(&ctx, &mut app, key);
+            assert_eq!(app.config.theme, theme);
+            assert_eq!(app.language(), language);
+            assert!(!egui::Popup::is_any_open(&ctx));
+        }
+    }
+
+    #[test]
+    fn overflow_update_check_reuses_a_running_check_and_reveals_its_status() {
+        use crate::app::tests::{Album, canvas_input, click_tool, loaded_app};
+        let ctx = egui::Context::default();
+        let album = Album::new();
+        let mut app = loaded_app(&ctx, &album);
+        app.switch_language();
+        app.updates.status = Status::Checking;
+        click_tool(&ctx, &mut app, Key::More);
+        click_tool(&ctx, &mut app, Key::CheckUpdates);
+        assert!(app.settings.open);
+        canvas_input(&ctx, &mut app, vec![]);
+        let output = canvas_input(&ctx, &mut app, vec![]);
+        let expected = text(app.language(), Key::CheckingUpdates);
+        assert!(output.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==expected&&shape.clip_rect.contains(t.visual_bounding_rect().center()))));
+    }
+
+    #[test]
     fn recording_rejects_conflicts_and_clipboard_only_events_and_reset_restores_aliases() {
         let mut settings = Settings {
             open: true,
             recording: Some(Binding::Previous),
-            error: None,
+            ..Default::default()
         };
         let mut input = InputBindings::default();
         for (key, modifiers) in [

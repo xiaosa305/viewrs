@@ -62,6 +62,7 @@ impl Drop for Inline {
 #[derive(Default)]
 pub(super) struct AnnotationTools {
     tool: Tool,
+    card: bool,
     properties: Properties,
     property_group: Option<u64>,
     selected: Option<AnnotationId>,
@@ -174,6 +175,7 @@ impl AnnotationTools {
                 .and_then(|item| hit_test_handle(item, point, 6.0 / scale));
             if handle.is_none() {
                 self.selected = hit_test(doc, point, 4.0 / scale);
+                self.card = self.selected.is_some();
             }
             if let Some(item) = self.item(doc) {
                 self.drag = Some(Drag::Move {
@@ -450,6 +452,10 @@ impl AnnotationTools {
         );
         ui.ctx()
             .options_mut(|options| options.input_options.surrender_focus_on = previous);
+        if super::editor::reset_pressed(ui.ctx()) && !enter && ui.input(|input| input.focused) {
+            response.request_focus();
+            return None;
+        }
         if enter
             || response.lost_focus()
             || response.clicked_elsewhere()

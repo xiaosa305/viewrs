@@ -11,7 +11,6 @@ use super::{
     document::{EditSession, Snapshot, WorkingDocument},
     egui,
     media::Playback,
-    text,
     viewer::LoadedImage,
 };
 use crate::platform::{Platform, System};
@@ -118,8 +117,11 @@ impl Viewrs {
         self.cancel_color();
         self.reset_annotation();
         self.pixel = Default::default();
+        self.after_pixels = None;
+        self.parameter_open = false;
         self.canvas.view = None;
-        self.comparing = false;
+        self.stop_original_preview();
+        egui::Popup::close_id(ctx, egui::Id::unique("canvas-menu"));
     }
 
     pub(super) fn cycle_tab(&mut self, ctx: &egui::Context, backwards: bool) {
@@ -343,63 +345,23 @@ impl Viewrs {
         self.sync_dirty();
     }
 
-    pub(super) fn show_tabs(&self) -> bool {
-        self.viewer.tabs.entries().len() >= 2 || self.workspace.picking()
-    }
-
-    pub(super) fn new_tab_button(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .add_enabled(
-                !self.busy()
-                    && (!self.viewer.loading() || self.viewer.keyboard_pending)
-                    && self.compare.is_none(),
-                egui::Button::new(text(self.language(), Key::NewTab)),
-            )
-            .clicked()
-        {
-            match thread::Builder::new()
-                .name("viewrs-open".into())
-                .spawn(System::pick_open_path)
-            {
-                Ok(task) => self.workspace.picker = Some(task),
-                Err(_) => self.viewer.error = Some(Key::ReadError),
-            }
-            ui.ctx().request_repaint();
-        }
-    }
-
-    pub(super) fn tab_bar(&mut self, ui: &mut egui::Ui) {
-        if !self.show_tabs() {
+    pub(super) fn pick_new_tab(&mut self, ctx: &egui::Context) {
+        if !self.can_pick_tab() {
             return;
         }
-        let mut action = None;
-        let close = text(self.language(), Key::CloseTab);
-        egui::Panel::top("tabs").show(ui, |ui| {
-            Self::tool_row(ui, "tab-strip", |ui| {
-                for tab in self.viewer.tabs.entries() {
-                    let selected = Some(tab.id) == self.viewer.tabs.active();
-                    let name = tab.path.file_name().unwrap_or_default().to_string_lossy();
-                    let label = if tab.dirty {
-                        format!("*{name}")
-                    } else {
-                        name.into_owned()
-                    };
-                    let response = ui
-                        .selectable_label(selected, label)
-                        .on_hover_text(tab.path.to_string_lossy());
-                    if response.clicked() {
-                        action = Some(PendingAction::Activate(tab.id));
-                    }
-                    if ui.small_button(close).clicked() || response.middle_clicked() {
-                        action = Some(PendingAction::CloseTab(tab.id));
-                    }
-                    ui.separator();
-                }
-                self.new_tab_button(ui);
-            });
-        });
-        if let Some(action) = action {
-            self.request(ui.ctx(), action);
+        match thread::Builder::new()
+            .name("viewrs-open".into())
+            .spawn(System::pick_open_path)
+        {
+            Ok(task) => self.workspace.picker = Some(task),
+            Err(_) => self.viewer.error = Some(Key::ReadError),
         }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn can_pick_tab(&self) -> bool {
+        !self.busy()
+            && (!self.viewer.loading() || self.viewer.keyboard_pending)
+            && self.compare.is_none()
     }
 }

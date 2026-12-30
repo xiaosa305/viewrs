@@ -272,3 +272,25 @@ fn property_drags_merge_per_press_and_idle_frames_preserve_translucent_colors() 
     history.undo(&mut doc).unwrap();
     assert_eq!(doc, original);
 }
+
+#[test]
+fn reset_preserves_an_inline_draft_and_never_reverts_a_committed_item() {
+    let mut doc = AnnotationDocument::default();
+    let mut tools = AnnotationTools::default();
+    let mut history = CommandStack::default();
+    create(Tool::TextBox, &mut tools, &mut doc, &mut history);
+    tools.inline.as_mut().unwrap().text = "draft".into();
+    assert!(!tools.can_reset());
+    tools.reset();
+    assert_eq!(tools.inline.as_ref().unwrap().text, "draft");
+    let command = tools.commit_text(&doc).unwrap();
+    history.execute(command, &mut doc).unwrap();
+    tools.applied(&doc);
+    let saved = doc.clone();
+    let depth = history.undo_len();
+    assert!(tools.can_reset());
+    tools.reset();
+    assert!(tools.selected().is_none() && !tools.can_reset());
+    assert_eq!(doc, saved);
+    assert_eq!(history.undo_len(), depth);
+}

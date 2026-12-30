@@ -34,6 +34,8 @@ pub(crate) fn icon_button(
     let (id, allocated) = ui.allocate_space(size);
     let rect = egui::Rect::from_center_size(allocated.center(), size);
     let response = ui.interact(rect, id, Sense::click());
+    #[cfg(test)]
+    ui.data_mut(|data| data.insert_temp(egui::Id::unique(("icon-button", name)), id));
     response.widget_info(|| {
         egui::WidgetInfo::selected(egui::Role::Button, response.enabled(), active, name)
     });
@@ -70,6 +72,7 @@ const TOOLTIP_DELAY: Duration = Duration::from_millis(220);
 
 #[derive(Clone, Copy)]
 struct Hover {
+    target: egui::Id,
     since: Duration,
     last_frame: u64,
 }
@@ -81,9 +84,17 @@ pub(crate) fn delayed_tooltip(
     shortcut: Option<&str>,
 ) {
     let ctx = &response.ctx;
-    let id = response.id.with(("tooltip", name, shortcut));
+    let id = egui::Id::unique("current-tooltip");
+    let target = response.id.with((name, shortcut));
     if !response.hovered() {
-        ctx.data_mut(|data| data.remove::<Hover>(id));
+        ctx.data_mut(|data| {
+            if data
+                .get_temp::<Hover>(id)
+                .is_some_and(|hover| hover.target == target)
+            {
+                data.remove::<Hover>(id);
+            }
+        });
         return;
     }
     let frame = ctx.cumulative_frame_nr();
@@ -92,11 +103,13 @@ pub(crate) fn delayed_tooltip(
         let hover = data.get_temp_mut_or(
             id,
             Hover {
+                target,
                 since: now,
                 last_frame: frame,
             },
         );
-        if frame.saturating_sub(hover.last_frame) > 1 {
+        if hover.target != target || frame.saturating_sub(hover.last_frame) > 1 {
+            hover.target = target;
             hover.since = now;
         }
         hover.last_frame = frame;
@@ -150,6 +163,38 @@ mod tests {
             });
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn changing_file_names_restarts_delay_without_accumulating_hover_state() {
+        let ctx = egui::Context::default();
+        let frame = |time: f64, name: &str| {
+            let mut id = egui::Id::NULL;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(12., 12.))],
+                    ..Default::default()
+                },
+                |ui| {
+                    let response =
+                        ui.allocate_response(egui::vec2(160., 32.), egui::Sense::hover());
+                    id = response.id;
+                    delayed_tooltip(&response, &GlassTheme::dark(), name, None);
+                    let other = ui.allocate_response(egui::vec2(160., 32.), egui::Sense::hover());
+                    delayed_tooltip(&other, &GlassTheme::dark(), "other", None);
+                },
+            );
+            out.textures_delta.clear();
+            egui::Tooltip::was_tooltip_open_last_frame(&ctx, id)
+        };
+        frame(0., "start");
+        for i in 1..=256 {
+            assert!(!frame(f64::from(i) * 0.01, &format!("{i}.png")));
+            assert_eq!(ctx.data(|data| data.count::<Hover>()), 1);
+        }
+        assert!(!frame(2.779, "256.png"));
+        assert!(frame(2.780, "256.png"));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use crate::ui::{icons::Icon, theme::GlassTheme, widgets::delayed_tooltip};
 use std::ops::Range;
 
 use eframe::egui::{self, Color32, Rect, Vec2, pos2, vec2};
@@ -101,6 +102,7 @@ impl Gallery {
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt("gallery")
             .auto_shrink([false, false]);
+        let theme = GlassTheme::from_ui(ui);
         let edge = self.edge as f32;
         if self.generation != Some(generation) {
             self.clear(strip);
@@ -219,8 +221,10 @@ impl Gallery {
                             }
                         }
                     }
-                    badge.on_hover_text(toggle);
-                    card.on_hover_text(name);
+                    delayed_tooltip(&badge, &theme, toggle, None);
+                    if !badge.hovered() {
+                        delayed_tooltip(&card, &theme, &name, None);
+                    }
                 }
                 action
             })
@@ -234,25 +238,10 @@ fn paint_star(painter: &egui::Painter, center: egui::Pos2, starred: bool, hovere
         13.,
         Color32::from_black_alpha(if hovered { 220 } else { 160 }),
     );
-    let points: Vec<_> = (0..10)
-        .map(|i| {
-            let angle = i as f32 * std::f32::consts::PI / 5. - std::f32::consts::FRAC_PI_2;
-            center + Vec2::angled(angle) * if i % 2 == 0 { 9. } else { 4.5 }
-        })
-        .collect();
     if starred {
-        let mut mesh = egui::Mesh::default();
-        let gold = Color32::from_rgb(255, 204, 60);
-        mesh.colored_vertex(center, gold);
-        for point in points {
-            mesh.colored_vertex(point, gold);
-        }
-        for i in 0..10 {
-            mesh.add_triangle(0, i + 1, (i + 1) % 10 + 1);
-        }
-        painter.add(mesh);
+        Icon::StarFilled.paint(painter, center, Color32::from_rgb(255, 204, 60));
     } else {
-        painter.add(egui::Shape::closed_line(points, (1.5, Color32::WHITE)));
+        Icon::Star.paint(painter, center, Color32::WHITE);
     }
 }
 

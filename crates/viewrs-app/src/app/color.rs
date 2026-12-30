@@ -75,6 +75,7 @@ pub(super) enum AfterColor {
     Copy,
     History(bool),
     Annotation(bool),
+    Pixels,
     Picker,
 }
 
@@ -160,6 +161,7 @@ impl Viewrs {
         }
         self.inspector.picking = false;
         self.freeze_media();
+        self.parameter_open = true;
         self.color.open = true;
     }
 
@@ -231,6 +233,7 @@ impl Viewrs {
             Some(AfterColor::History(redo)) => self.history(ctx, redo),
             Some(AfterColor::Annotation(enabled)) => self.set_annotating(ctx, enabled),
             Some(AfterColor::Picker) => self.toggle_picker(ctx),
+            Some(AfterColor::Pixels) => self.begin_pixels(ctx),
             None => {}
         }
         ctx.request_repaint();
@@ -288,15 +291,7 @@ impl Viewrs {
         let language = self.language();
         let label = |key| text(language, key);
         let before = self.color.adjustment;
-        let mut apply = false;
-        let mut cancel = false;
-        Self::tool_row(ui, "color-presets", |ui| {
-            apply = ui.button(label(Key::Apply)).clicked();
-            cancel = ui.button(label(Key::Cancel)).clicked();
-            if ui.button(label(Key::Reset)).clicked() {
-                self.color.adjustment = Default::default();
-            }
-            ui.separator();
+        ui.horizontal_wrapped(|ui| {
             for (preset, key) in [
                 (FilterPreset::Original, Key::Comparing),
                 (FilterPreset::Grayscale, Key::Grayscale),
@@ -317,30 +312,29 @@ impl Viewrs {
                 }
             }
         });
-        Self::tool_row(ui, "color-sliders", |ui| {
-            let values = &mut self.color.adjustment.sliders;
-            for (value, min, max, key) in [
-                (&mut values.exposure, -5., 5., Key::Exposure),
-                (&mut values.brightness, -100., 100., Key::Brightness),
-                (&mut values.contrast, -100., 100., Key::Contrast),
-                (&mut values.saturation, -100., 100., Key::Saturation),
-                (&mut values.temperature, -100., 100., Key::Temperature),
-                (&mut values.tint, -100., 100., Key::Tint),
-                (&mut values.sharpen, 0., 100., Key::Sharpen),
-            ] {
-                if ui
-                    .add(egui::Slider::new(value, min..=max).text(label(key)))
-                    .changed()
-                {
-                    self.color.adjustment.preset = FilterPreset::Original;
-                }
+        ui.separator();
+        ui.spacing_mut().slider_width = (ui.available_width() - 64.).clamp(80., 180.);
+
+        let values = &mut self.color.adjustment.sliders;
+        for (value, min, max, key) in [
+            (&mut values.exposure, -5., 5., Key::Exposure),
+            (&mut values.brightness, -100., 100., Key::Brightness),
+            (&mut values.contrast, -100., 100., Key::Contrast),
+            (&mut values.saturation, -100., 100., Key::Saturation),
+            (&mut values.temperature, -100., 100., Key::Temperature),
+            (&mut values.tint, -100., 100., Key::Tint),
+            (&mut values.sharpen, 0., 100., Key::Sharpen),
+        ] {
+            let name = ui.label(label(key));
+            if ui
+                .add(egui::Slider::new(value, min..=max))
+                .labelled_by(name.id)
+                .changed()
+            {
+                self.color.adjustment.preset = FilterPreset::Original;
             }
-        });
-        if cancel {
-            self.cancel_color();
-        } else if apply {
-            self.apply_color(ui.ctx());
-        } else if before != self.color.adjustment {
+        }
+        if before != self.color.adjustment {
             self.preview_color(ui.ctx());
         }
     }

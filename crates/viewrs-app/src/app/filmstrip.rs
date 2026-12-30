@@ -1,3 +1,4 @@
+use crate::ui::{theme::GlassTheme, widgets::delayed_tooltip};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     ops::Range,
@@ -227,77 +228,72 @@ impl Filmstrip {
             return None;
         };
         self.prepare(generation, View::Strip);
-        let height = (ui.available_height() - 62.0).clamp(18.0, HEIGHT);
-        egui::Panel::bottom("filmstrip")
-            .resizable(false)
-            .exact_size(height + 14.0)
-            .show(ui, |ui| {
-                let width = ui.available_width();
-                // Keep the viewport plus both prefetch margins within the texture budget.
-                let stride = (width / (CAPACITY - 2 * PREFETCH - 1) as f32).max(76.0);
-                let mut scroll = egui::ScrollArea::horizontal().auto_shrink([false, false]);
-                if self.current != dir.current_index() {
-                    self.current = dir.current_index();
-                    if let Some(index) = self.current {
-                        let x = (index as f32 + 0.5) * stride - width * 0.5;
-                        scroll = scroll.horizontal_scroll_offset(
-                            x.clamp(0.0, (dir.len() as f32 * stride - width).max(0.0)),
+        let height = ui.available_height().min(HEIGHT);
+        let theme = GlassTheme::from_ui(ui);
+        let width = ui.available_width();
+        // Keep the viewport plus both prefetch margins within the texture budget.
+        let stride = (width / (CAPACITY - 2 * PREFETCH - 1) as f32).max(76.0);
+        let mut scroll = egui::ScrollArea::horizontal().auto_shrink([false, false]);
+        if self.current != dir.current_index() {
+            self.current = dir.current_index();
+            if let Some(index) = self.current {
+                let x = (index as f32 + 0.5) * stride - width * 0.5;
+                scroll = scroll.horizontal_scroll_offset(
+                    x.clamp(0.0, (dir.len() as f32 * stride - width).max(0.0)),
+                );
+            }
+        }
+        scroll
+            .show_viewport(ui, |ui, viewport| {
+                ui.set_min_size(vec2(stride * dir.len() as f32, height));
+                let range = visible(viewport, stride, dir.len());
+                self.update(ui.ctx(), dir, range.clone(), PREFETCH);
+                let mut clicked = None;
+                for index in range {
+                    let origin = ui.min_rect().min + vec2(index as f32 * stride, 0.0);
+                    let rect = Rect::from_min_size(origin, vec2(stride, height)).shrink(2.0);
+                    let name = dir.entries()[index]
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy();
+                    let selected = Some(index) == self.current;
+                    let response = ui.interact(
+                        rect,
+                        ui.scope_id().with((generation, index)),
+                        egui::Sense::click(),
+                    );
+                    response.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::Button,
+                            ui.is_enabled(),
+                            selected,
+                            name.as_ref(),
+                        )
+                    });
+                    let visuals = ui.style().interact_selectable(&response, selected);
+                    ui.painter().rect_filled(rect, 3.0, visuals.bg_fill);
+                    if let Some(texture) = self.texture(index) {
+                        let size = texture.resolution_vec2();
+                        let scale =
+                            ((rect.width() - 6.0) / size.x).min((rect.height() - 6.0) / size.y);
+                        ui.painter().image(
+                            texture.id(),
+                            Rect::from_center_size(rect.center(), size * scale),
+                            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                            Color32::WHITE,
                         );
                     }
+                    if response.clicked() && !selected {
+                        clicked = Some(index);
+                    }
+                    let tip = if self.failed.contains(&index) {
+                        text(language, Key::ThumbnailFailed)
+                    } else {
+                        &name
+                    };
+                    delayed_tooltip(&response, &theme, tip, None);
                 }
-                scroll
-                    .show_viewport(ui, |ui, viewport| {
-                        ui.set_min_size(vec2(stride * dir.len() as f32, height));
-                        let range = visible(viewport, stride, dir.len());
-                        self.update(ui.ctx(), dir, range.clone(), PREFETCH);
-                        let mut clicked = None;
-                        for index in range {
-                            let origin = ui.min_rect().min + vec2(index as f32 * stride, 0.0);
-                            let rect =
-                                Rect::from_min_size(origin, vec2(stride, height)).shrink(2.0);
-                            let name = dir.entries()[index]
-                                .file_name()
-                                .unwrap_or_default()
-                                .to_string_lossy();
-                            let selected = Some(index) == self.current;
-                            let response = ui.interact(
-                                rect,
-                                ui.scope_id().with((generation, index)),
-                                egui::Sense::click(),
-                            );
-                            response.widget_info(|| {
-                                egui::WidgetInfo::selected(
-                                    egui::Role::Button,
-                                    ui.is_enabled(),
-                                    selected,
-                                    name.as_ref(),
-                                )
-                            });
-                            let visuals = ui.style().interact_selectable(&response, selected);
-                            ui.painter().rect_filled(rect, 3.0, visuals.bg_fill);
-                            if let Some(texture) = self.texture(index) {
-                                let size = texture.resolution_vec2();
-                                let scale = ((rect.width() - 6.0) / size.x)
-                                    .min((rect.height() - 6.0) / size.y);
-                                ui.painter().image(
-                                    texture.id(),
-                                    Rect::from_center_size(rect.center(), size * scale),
-                                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                            }
-                            if response.clicked() && !selected {
-                                clicked = Some(index);
-                            }
-                            if self.failed.contains(&index) {
-                                response.on_hover_text(text(language, Key::ThumbnailFailed));
-                            } else {
-                                response.on_hover_text(name);
-                            }
-                        }
-                        clicked
-                    })
-                    .inner
+                clicked
             })
             .inner
     }

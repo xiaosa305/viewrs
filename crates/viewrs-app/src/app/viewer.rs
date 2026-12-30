@@ -120,6 +120,13 @@ impl Viewer {
         })
     }
 
+    pub(super) fn displayed_position(&self) -> Option<usize> {
+        if self.keyboard_pending && self.pending_position.is_some() {
+            return self.pending_position;
+        }
+        self.directory()?.current_index()
+    }
+
     pub fn title(&self, app_title: &str) -> String {
         let Some(image) = &self.current_image else {
             return app_title.into();

@@ -16,6 +16,13 @@ pub(super) enum Background {
 }
 
 impl Background {
+    pub(super) fn fill(self, ui: &egui::Ui) -> Color32 {
+        match self {
+            Background::Checkerboard => crate::ui::theme::GlassTheme::from_ui(ui).canvas,
+            Background::Black => Color32::BLACK,
+            Background::White => Color32::WHITE,
+        }
+    }
     pub fn cycle(&mut self) {
         *self = match self {
             Self::Checkerboard => Self::Black,
@@ -143,14 +150,10 @@ impl View {
     ) -> Option<egui::Key> {
         let canvas = response.rect;
         let center = canvas.size() * 0.5;
-        if !response.enabled() {
-            self.drag = None;
-            return None;
-        }
-        if !pan {
+        if !response.enabled() || !pan {
             self.drag = None;
         }
-        if pan && response.double_clicked() {
+        if response.enabled() && pan && response.double_clicked() {
             action = Some(if self.mode == Mode::Fit {
                 Action::Actual
             } else {
@@ -178,7 +181,7 @@ impl View {
             None => {}
         }
 
-        if response.ctx.current_pass_index() != 0 {
+        if !response.enabled() || response.ctx.current_pass_index() != 0 {
             return None;
         }
         let click_dist = response
@@ -298,31 +301,26 @@ impl Canvas {
 
     pub fn paint(
         &mut self,
-        ui: &mut egui::Ui,
+        response: &egui::Response,
         image: Option<Frame<'_>>,
         action: Option<Action>,
         pan: bool,
         compare: bool,
         wheel: Option<WheelBehavior>,
-    ) -> (egui::Response, Option<egui::Key>) {
+    ) -> Option<egui::Key> {
         let mut navigate = None;
-        let (response, painter) =
-            ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let canvas = response.rect;
-        let fill = match self.background {
-            Background::Checkerboard => Color32::from_gray(30),
-            Background::Black => Color32::BLACK,
-            Background::White => Color32::WHITE,
-        };
-        painter.rect_filled(canvas, 0, fill);
-        let Some(image) = image.filter(|_| canvas.is_positive()) else {
-            return (response, None);
-        };
+        // 控件禁用只限制交互，图片必须保持原始颜色和透明度。
+        let painter = response
+            .ctx
+            .layer_painter(response.layer_id)
+            .with_clip_rect(canvas);
+        let image = image.filter(|_| canvas.is_positive())?;
         let viewport = ViewportSize {
             width: canvas.width().into(),
             height: canvas.height().into(),
         };
-        let ppp = ui.ctx().pixels_per_point().into();
+        let ppp = response.ctx.pixels_per_point().into();
         let (size, texture, transform) = match image {
             Frame::Preview(texture) => {
                 let mut size = texture.resolution_vec2();
@@ -332,19 +330,12 @@ impl Canvas {
                 if let Some(view) = self.view.as_mut() {
                     view.drag = None;
                 }
-                Self::paint_texture(
-                    self.background,
-                    &mut self.checker,
-                    ui,
-                    &painter,
-                    texture,
-                    rect,
-                );
+                Self::paint_texture(self.background, &mut self.checker, &painter, texture, rect);
                 if wheel == Some(WheelBehavior::Navigate)
                     && response.enabled()
-                    && ui.ctx().current_pass_index() == 0
+                    && response.ctx.current_pass_index() == 0
                 {
-                    navigate = ui.input(|input| {
+                    navigate = response.ctx.input(|input| {
                         if input
                             .pointer
                             .hover_pos()
@@ -364,14 +355,14 @@ impl Canvas {
                         })
                     });
                 }
-                return (response, navigate);
+                return navigate;
             }
             Frame::Document(image) => {
                 if self.view.is_none() {
                     self.view = View::fit(image.size, viewport, ppp);
                 }
                 let Some(view) = &mut self.view else {
-                    return (response, None);
+                    return None;
                 };
                 view.resize(image.size, viewport, ppp);
                 if compare {
@@ -384,14 +375,11 @@ impl Canvas {
                     let transform = if image.size == size {
                         view.transform
                     } else {
-                        let Some(original) = View::fit(size, viewport, ppp) else {
-                            return (response, None);
-                        };
-                        original.transform
+                        View::fit(size, viewport, ppp)?.transform
                     };
                     (size, &image.original, transform)
                 } else {
-                    navigate = view.interact(&response, image.size, action, pan, wheel);
+                    navigate = view.interact(response, image.size, action, pan, wheel);
                     (
                         image.size,
                         self.color_preview.as_ref().unwrap_or(&image.texture),
@@ -403,22 +391,14 @@ impl Canvas {
         if let Some(bounds) = transform.image_bounds_in_screen(size) {
             let absolute = |p: ScreenPoint| canvas.min + egui::vec2(p.x as f32, p.y as f32);
             let rect = Rect::from_min_max(absolute(bounds.min), absolute(bounds.max));
-            Self::paint_texture(
-                self.background,
-                &mut self.checker,
-                ui,
-                &painter,
-                texture,
-                rect,
-            );
+            Self::paint_texture(self.background, &mut self.checker, &painter, texture, rect);
         }
-        (response, navigate)
+        navigate
     }
 
     fn paint_texture(
         background: Background,
         checker: &mut Option<egui::TextureHandle>,
-        ui: &egui::Ui,
         painter: &egui::Painter,
         texture: &egui::TextureHandle,
         rect: Rect,
@@ -427,7 +407,7 @@ impl Canvas {
             let checker = checker.get_or_insert_with(|| {
                 let a = Color32::from_gray(82);
                 let b = Color32::from_gray(106);
-                ui.ctx().load_texture(
+                painter.ctx().load_texture(
                     "checker",
                     egui::ColorImage::new([2, 2], vec![a, b, b, a]),
                     egui::TextureOptions::NEAREST_REPEAT,

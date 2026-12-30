@@ -18,6 +18,15 @@ pub(crate) enum Icon {
     Fit,
     ActualSize,
     Star,
+    StarFilled,
+    Pause,
+    Stop,
+    Back,
+    Filter,
+    Select,
+    Reset,
+    Confirm,
+    Speed,
     Filmstrip,
     Slideshow,
     Fullscreen,
@@ -30,7 +39,6 @@ pub(crate) enum Icon {
     Info,
     More,
 
-    Edit,
     Annotate,
     Adjust,
     Eyedropper,
@@ -53,6 +61,11 @@ pub(crate) enum Icon {
     Highlighter,
     TextBox,
     Callout,
+    LayerUp,
+    LayerDown,
+    LayerTop,
+    LayerBottom,
+    Delete,
 }
 
 impl Icon {
@@ -65,6 +78,7 @@ impl Icon {
             let (x, y) = match self {
                 Next | Redo | RotateRight => (18 - x, y),
                 FlipVertical => (y, x),
+                LayerDown | LayerBottom => (x, 18 - y),
                 _ => (x, y),
             };
             origin + vec2(f32::from(x), f32::from(y))
@@ -96,6 +110,20 @@ impl Icon {
         };
 
         match self {
+            LayerUp | LayerDown | LayerTop | LayerBottom => {
+                if matches!(self, LayerTop | LayerBottom) {
+                    line((3, 2), (15, 2));
+                }
+                path(&[(4, 10), (9, 5), (14, 10)]);
+                line((9, 5), (9, 16));
+            }
+            Delete => {
+                line((2, 5), (16, 5));
+                path(&[(6, 5), (6, 2), (12, 2), (12, 5)]);
+                path(&[(4, 5), (5, 16), (13, 16), (14, 5)]);
+                line((8, 8), (8, 13));
+                line((10, 8), (10, 13));
+            }
             Minimize => line((3, 10), (15, 10)),
             Maximize => frame((3, 3), (15, 15), 1),
             Restore => {
@@ -148,7 +176,7 @@ impl Icon {
                 dot((9, 7));
                 dot((9, 11));
             }
-            Star => {
+            Star | StarFilled => {
                 let points = [
                     (9, 2),
                     (11, 7),
@@ -161,7 +189,50 @@ impl Icon {
                     (2, 7),
                     (7, 7),
                 ];
-                painter.add(Shape::closed_line(points.map(point).to_vec(), stroke));
+                let vertices = points.map(point);
+                if self == StarFilled {
+                    let mut mesh = egui::Mesh::default();
+                    mesh.colored_vertex(center, color);
+                    for vertex in vertices {
+                        mesh.colored_vertex(vertex, color);
+                    }
+                    for i in 0..10 {
+                        mesh.add_triangle(0, i + 1, (i + 1) % 10 + 1);
+                    }
+                    painter.add(mesh);
+                }
+                painter.add(Shape::closed_line(vertices.to_vec(), stroke));
+            }
+            Pause => {
+                line((6, 3), (6, 15));
+                line((12, 3), (12, 15));
+            }
+            Stop => frame((4, 4), (14, 14), 1),
+            Back => {
+                path(&[(8, 3), (2, 9), (8, 15)]);
+                line((2, 9), (16, 9));
+            }
+            Filter => path(&[(2, 3), (16, 3), (11, 9), (11, 14), (7, 16), (7, 9), (2, 3)]),
+            Select => path(&[
+                (3, 2),
+                (15, 9),
+                (10, 10),
+                (13, 15),
+                (10, 16),
+                (7, 11),
+                (4, 14),
+                (3, 2),
+            ]),
+            Reset => {
+                path(&[(2, 3), (2, 8), (7, 8)]);
+                curve([(2, 8), (5, 2), (16, 2), (16, 9)]);
+                curve([(16, 9), (16, 16), (7, 16), (3, 12)]);
+            }
+            Confirm => path(&[(2, 9), (7, 14), (16, 4)]),
+            Speed => {
+                curve([(3, 14), (2, 2), (16, 2), (15, 14)]);
+                line((9, 12), (12, 8));
+                dot((9, 12));
             }
             Filmstrip => {
                 frame((2, 3), (16, 15), 1);
@@ -211,23 +282,9 @@ impl Icon {
                     dot((x, 9));
                 }
             }
-            Edit => {
+            Annotate => {
                 path(&[(2, 16), (3, 12), (13, 2), (16, 5), (6, 15), (2, 16)]);
                 line((10, 5), (13, 8));
-            }
-            Annotate => {
-                path(&[
-                    (2, 3),
-                    (16, 3),
-                    (16, 13),
-                    (9, 13),
-                    (5, 16),
-                    (5, 13),
-                    (2, 13),
-                    (2, 3),
-                ]);
-                line((5, 7), (13, 7));
-                line((5, 10), (10, 10));
             }
             Adjust => {
                 for (x, y) in [(4, 6), (9, 12), (14, 7)] {
@@ -353,6 +410,15 @@ mod tests {
             Fit,
             ActualSize,
             Star,
+            StarFilled,
+            Pause,
+            Stop,
+            Back,
+            Filter,
+            Select,
+            Reset,
+            Confirm,
+            Speed,
             Filmstrip,
             Slideshow,
             Fullscreen,
@@ -363,7 +429,6 @@ mod tests {
             Export,
             Info,
             More,
-            Edit,
             Annotate,
             Adjust,
             Eyedropper,
@@ -384,6 +449,11 @@ mod tests {
             Highlighter,
             TextBox,
             Callout,
+            LayerUp,
+            LayerDown,
+            LayerTop,
+            LayerBottom,
+            Delete,
         ];
         let center = egui::pos2(32.0, 24.0);
         let grid = Rect::from_center_size(center, egui::Vec2::splat(ICON_GLYPH));

@@ -6,6 +6,7 @@ mod canvas;
 mod color;
 mod compare;
 mod document;
+mod editor;
 mod export;
 mod file_host;
 mod file_ops;
@@ -14,7 +15,9 @@ mod gallery;
 mod gallery_host;
 mod guard;
 mod inspector;
+mod islands;
 mod media;
+mod menus;
 #[cfg(test)]
 mod optional_tests;
 mod output;
@@ -40,6 +43,7 @@ use eframe::egui::{self, Color32, Key as InputKey, ViewportCommand, WindowLevel}
 use viewrs_core::{AppConfig, Language};
 
 use crate::i18n::{Key, text};
+use crate::ui::chrome;
 use annotation::AnnotationTools;
 use canvas::{Action, Background, Canvas};
 use document::EditSession;
@@ -81,11 +85,18 @@ pub struct Viewrs {
     fullscreen: bool,
     on_top: bool,
     last_title: String,
+    auto_hide: crate::ui::autohide::AutoHide,
+    islands: Vec<egui::Rect>,
+    editing_pixels: bool,
+    parameter_open: bool,
+    after_pixels: Option<editor::AfterPixels>,
     held_navigation: Option<(InputKey, Duration)>,
     pending: Option<PendingAction>,
     close_after_text: bool,
     export: Option<export::ExportDialog>,
     comparing: bool,
+    original_pinned: bool,
+    original_button: Option<egui::Id>,
     snapshot_action: Option<media::SnapshotAction>,
     notice: Option<(Key, f64)>,
 }
@@ -99,6 +110,11 @@ impl Viewrs {
         max_dimension: u32,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let mut app = Self {
+            auto_hide: Default::default(),
+            islands: Vec::new(),
+            editing_pixels: false,
+            parameter_open: false,
+            after_pixels: None,
             held_navigation: None,
             last_title: text(
                 if has_chinese {
@@ -128,6 +144,8 @@ impl Viewrs {
             close_after_text: false,
             export: None,
             comparing: false,
+            original_pinned: false,
+            original_button: None,
             snapshot_action: None,
             notice: None,
             first_frame: None,
@@ -239,6 +257,10 @@ impl Viewrs {
     }
 
     fn editable(&self) -> bool {
+        !self.comparing && self.document_ready()
+    }
+
+    fn document_ready(&self) -> bool {
         self.pending.is_none()
             && !self.settings.open
             && !self.color.modal()
@@ -259,6 +281,7 @@ impl Viewrs {
                 || size.height == 0
                 || size.width.max(size.height) > self.max_dimension)
         {
+            self.pixel.restore_resize();
             self.viewer.error = Some(Key::InvalidSize);
             return;
         }
@@ -271,8 +294,10 @@ impl Viewrs {
         let geometry = !matches!(&request, EditRequest::Mosaic(..) | EditRequest::Blur(..));
         if let Some(image) = &mut self.viewer.current_image {
             self.viewer.error = image.session.start(ctx, Job::Edit(request)).err();
-            if geometry && self.viewer.error.is_none() {
-                self.pixel = PixelTools::default();
+            if self.viewer.error.is_some() {
+                self.pixel.restore_resize();
+            } else if geometry {
+                self.after_pixels = Some(editor::AfterPixels::ResetTool);
             }
         }
     }
@@ -400,6 +425,14 @@ impl Viewrs {
             }
             return;
         }
+        if (self.showing_gallery() || self.compare.is_some())
+            && !repeat
+            && settings::chord(key, modifiers).and_then(|chord| self.config.input.action_for(chord))
+                == Some(viewrs_core::BindableAction::Fullscreen)
+        {
+            self.toggle_fullscreen(ctx);
+            return;
+        }
         if self.showing_gallery() {
             if !repeat && modifiers.is_none() {
                 match key {
@@ -417,12 +450,6 @@ impl Viewrs {
         if self.compare.is_some() {
             if !repeat && key == Escape && modifiers.is_none() {
                 self.exit_compare(ctx);
-            } else if !repeat
-                && settings::chord(key, modifiers)
-                    .and_then(|chord| self.config.input.action_for(chord))
-                    == Some(viewrs_core::BindableAction::Fullscreen)
-            {
-                self.toggle_fullscreen(ctx);
             }
             return;
         }
@@ -495,13 +522,9 @@ impl Viewrs {
                     session.worker.cancel();
                 }
             }
-            Enter | Escape if self.pixel.active() && self.editable() && !repeat => {
-                if let Some(size) = self.session().map(|session| session.size)
-                    && let Some(request) = self.pixel.key(key, size)
-                {
-                    self.edit(ctx, request);
-                }
-            }
+            Enter if self.pixel.active() && self.editable() && !repeat => self.confirm_pixels(ctx),
+            Escape if self.pixel.active() && self.editable() && !repeat => self.pixel.cancel(),
+            Escape if self.editing_pixels && !self.fullscreen => self.editing_pixels = false,
             Escape if self.fullscreen => self.toggle_fullscreen(ctx),
             Escape if self.viewer.current_image.is_some() && self.viewer.error.is_some() => {
                 self.viewer.error = None;
@@ -510,227 +533,12 @@ impl Viewrs {
         }
     }
 
-    fn workspace_tools(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .add_enabled(
-                self.editable() && !self.color.open && !self.comparing,
-                egui::Button::new(text(self.language(), Key::CompareView)),
-            )
-            .clicked()
-        {
-            self.enter_compare(ui.ctx());
-        }
-        self.slideshow_controls(ui);
-        self.gallery_controls(ui);
-    }
-
-    fn toolbar(&mut self, ui: &mut egui::Ui, action: &mut Option<Action>) {
-        let language = self.language();
-        let label = |key| text(language, key);
-        egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.spacing_mut().interact_size.y = 24.0;
-            ui.spacing_mut().button_padding.x = 5.0;
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let loaded = self.viewer.current_image.is_some();
-            if loaded {
-                Self::tool_row(ui, "document", |ui| {
-                    self.output_buttons(ui);
-                    self.batch_button(ui);
-                    ui.add_enabled_ui(self.editable(), |ui| {
-                        for (mode, key) in [(false, Key::EditTools), (true, Key::AnnotationTools)] {
-                            if ui
-                                .selectable_label(
-                                    !self.color.open
-                                        && !self.inspector.picking
-                                        && self.annotating == mode,
-                                    label(key),
-                                )
-                                .clicked()
-                                && (self.annotating != mode
-                                    || self.color.open
-                                    || self.inspector.picking)
-                            {
-                                self.set_annotating(ui.ctx(), mode);
-                            }
-                        }
-                        if ui
-                            .selectable_label(self.color.open, label(Key::ColorTools))
-                            .clicked()
-                        {
-                            self.begin_color(ui.ctx());
-                        }
-                        if ui
-                            .selectable_label(self.inspector.picking, label(Key::Picker))
-                            .clicked()
-                        {
-                            self.toggle_picker(ui.ctx());
-                        }
-                    });
-                    ui.separator();
-                    for (key, redo, enabled) in [
-                        (
-                            Key::Undo,
-                            false,
-                            self.session().is_some_and(EditSession::can_undo),
-                        ),
-                        (
-                            Key::Redo,
-                            true,
-                            self.session().is_some_and(EditSession::can_redo),
-                        ),
-                    ] {
-                        if ui
-                            .add_enabled(self.editable() && enabled, egui::Button::new(label(key)))
-                            .clicked()
-                        {
-                            self.history(ui.ctx(), redo);
-                        }
-                    }
-                    if self.snapshot_action.is_some() && ui.button(label(Key::Cancel)).clicked() {
-                        self.cancel_snapshot();
-                    }
-                    if let Some(session) = self.session()
-                        && session.worker.busy()
-                        && ui.button(label(Key::Cancel)).clicked()
-                    {
-                        session.worker.cancel();
-                    }
-                });
-            }
-            let compact = ui.ctx().content_rect().height() < 320.;
-            if loaded && !compact {
-                Self::tool_row(ui, "workspace-tools", |ui| self.workspace_tools(ui));
-                if self.compare.is_some() || self.showing_gallery() {
-                    return;
-                }
-            }
-            Self::tool_row(ui, "viewer", |ui| {
-                if !self.show_tabs() {
-                    self.new_tab_button(ui);
-                }
-                for (key, request) in [
-                    (Key::ZoomOut, Action::Zoom(1.0 / 1.2)),
-                    (Key::ZoomIn, Action::Zoom(1.2)),
-                    (Key::Fit, Action::Fit),
-                    (Key::Actual, Action::Actual),
-                ] {
-                    if ui
-                        .add_enabled(loaded, egui::Button::new(label(key)))
-                        .clicked()
-                    {
-                        *action = Some(request);
-                    }
-                }
-                if let Some(percent) = self.canvas.percent() {
-                    ui.monospace(format!("{percent:.1}%"));
-                }
-                ui.separator();
-                if ui
-                    .button(label(self.canvas.background.label()))
-                    .on_hover_text(label(Key::Background))
-                    .clicked()
-                {
-                    self.canvas.background.cycle();
-                }
-                if ui.button(label(Key::Fullscreen)).clicked() {
-                    self.toggle_fullscreen(ui.ctx());
-                }
-                if ui
-                    .add(egui::Button::new(label(Key::OnTop)).selected(self.on_top))
-                    .clicked()
-                {
-                    self.toggle_top(ui.ctx());
-                }
-                let switch = if self.has_chinese {
-                    Key::SwitchLanguage
-                } else {
-                    Key::DisabledSwitch
-                };
-                if ui
-                    .add_enabled(
-                        self.has_chinese && self.config_ready(),
-                        egui::Button::new(label(switch)),
-                    )
-                    .clicked()
-                {
-                    self.switch_language();
-                }
-                if ui
-                    .add_enabled(
-                        self.config_ready()
-                            && self.snapshot_action.is_none()
-                            && !self.color.applying,
-                        egui::Button::new(label(Key::Settings)),
-                    )
-                    .clicked()
-                {
-                    self.settings.open = true;
-                }
-                if self
-                    .viewer
-                    .directory()
-                    .is_some_and(|d| !d.entries().is_empty())
-                {
-                    ui.toggle_value(&mut self.filmstrip.expanded, label(Key::Filmstrip));
-                }
-                if loaded {
-                    ui.toggle_value(&mut self.inspector.open, label(Key::Inspector));
-                    if compact {
-                        self.workspace_tools(ui);
-                    }
-                }
-            });
-            self.playback_bar(ui);
-            if let Some(size) = self.session().map(|session| session.size) {
-                let ready = self.editable() && !self.annotation.editing();
-                ui.add_enabled_ui(ready, |ui| {
-                    if self.color.open {
-                        self.color_bar(ui);
-                        return;
-                    }
-                    if self.inspector.picking {
-                        return;
-                    }
-                    if self.annotating {
-                        self.annotation_bar(ui);
-                        return;
-                    }
-                    let request =
-                        Self::tool_row(ui, "pixel", |ui| self.pixel.toolbar(ui, language, size));
-                    if let Some(request) = request {
-                        self.edit(ui.ctx(), request);
-                    } else if (self.pixel.active() || self.pixel.modal())
-                        && self.needs_snapshot(ui.ctx())
-                    {
-                        let tools = std::mem::take(&mut self.pixel);
-                        self.defer_snapshot(ui.ctx(), media::SnapshotAction::Tools(tools));
-                    } else if self.pixel.active()
-                        && let Some(request) = Self::tool_row(ui, "pixel-parameters", |ui| {
-                            self.pixel.parameters(ui, language, size)
-                        })
-                    {
-                        self.edit(ui.ctx(), request);
-                    }
-                });
-            }
-        });
-    }
-
-    fn tool_row<R>(
-        ui: &mut egui::Ui,
-        id: &'static str,
-        contents: impl FnOnce(&mut egui::Ui) -> R,
-    ) -> R {
-        egui::ScrollArea::horizontal()
-            .id_salt(id)
-            .show(ui, |ui| ui.horizontal(contents).inner)
-            .inner
-    }
-
     fn status(&self, ui: &egui::Ui, canvas: egui::Rect) {
         let label = |key| text(self.language(), key);
         let painter = ui.painter_at(canvas);
-        let foreground = if self.canvas.background == Background::White {
+        let foreground = if self.canvas.background == Background::White
+            || (self.canvas.background == Background::Checkerboard && !ui.visuals().dark_mode)
+        {
             Color32::BLACK
         } else {
             Color32::WHITE
@@ -749,6 +557,7 @@ impl Viewrs {
         } else {
             self.viewer
                 .error
+                .or(self.stars.error)
                 .or_else(|| self.notice.map(|(key, _)| key))
         };
         if let Some(delay) = self.viewer.indicator_delay(Instant::now()) {
@@ -791,16 +600,25 @@ impl Viewrs {
                 );
             }
         } else if let Some(message) = message {
+            let painter =
+                if self.viewer.error.is_some() && (self.in_editor() || self.inspector.open) {
+                    ui.ctx().layer_painter(egui::LayerId::new(
+                        egui::Order::Tooltip,
+                        egui::Id::unique("editing-error"),
+                    ))
+                } else {
+                    painter
+                };
             let galley = painter.layout(
                 label(message).into(),
                 egui::FontId::proportional(14.0),
                 Color32::WHITE,
                 (canvas.width() - 48.0).max(1.0),
             );
-            let rect = egui::Align2::CENTER_BOTTOM.anchor_size(
-                canvas.center_bottom() - egui::vec2(0.0, 20.0),
-                galley.size(),
-            );
+            let top = self.islands.last().map_or(canvas.bottom(), egui::Rect::top);
+            let bottom = (top - 12.).max(canvas.top() + galley.size().y + 8.);
+            let rect = egui::Align2::CENTER_BOTTOM
+                .anchor_size(egui::pos2(canvas.center().x, bottom), galley.size());
             painter.rect_filled(rect.expand(8.0), 6, Color32::from_black_alpha(215));
             painter.galley(rect.min, galley, Color32::WHITE);
         }
@@ -820,6 +638,7 @@ impl Viewrs {
         ui.set_style(ctx.global_style());
         let frame = ctx.cumulative_frame_nr();
         let first = *self.first_frame.get_or_insert(frame) == frame;
+        let controls = chrome::controls_rect(ctx.content_rect());
         let was_editing = self.annotation.editing();
         let was_exporting = self.export.is_some();
         if ctx.current_pass_index() == 0 {
@@ -851,9 +670,10 @@ impl Viewrs {
                     Err(error) => self.viewer.error = Some(error),
                 }
             }
+            let preserve_draft = was_editing && editor::reset_pressed(&ctx);
             if was_editing && (self.close_after_text || !self.paths.is_empty() || ctx.input(|input| {
-                !input.raw.dropped_files.is_empty() || input.events.iter().any(|event|matches!(
-                    event,egui::Event::PointerButton{pressed:true,button:egui::PointerButton::Primary,pos,..} if !self.canvas_rect.contains(*pos)
+                !input.raw.dropped_files.is_empty() || !preserve_draft && input.events.iter().any(|event|matches!(
+                    event,egui::Event::PointerButton{pressed:true,button:egui::PointerButton::Primary,pos,..} if !self.canvas_rect.contains(*pos) || controls.contains(*pos) || self.islands.iter().any(|r|r.contains(*pos))
                 ))
             })) && !self.finish_inline_input(&ctx) {
                 self.close_after_text = false;
@@ -911,12 +731,30 @@ impl Viewrs {
             && !popup
             && self.export.is_none()
             && self.pending.is_none();
-        self.comparing = shortcuts
-            && !self.showing_gallery()
-            && !self.slideshow_shortcut_down(&ctx)
-            && self.editable()
-            && ctx
-                .input(|input| input.focused && settings::compare_down(&self.config.input, input));
+        if self.original_pinned
+            && (!focused
+                || !self.document_ready()
+                || !self.in_editor()
+                || self.showing_gallery()
+                || self.annotation.editing()
+                || (!popup
+                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, InputKey::Escape))))
+        {
+            self.original_pinned = false;
+        }
+        let held_eye = self
+            .original_button
+            .take()
+            .and_then(|id| ctx.read_response(id))
+            .is_some_and(|button| button.enabled() && button.is_pointer_button_down_on())
+            && ctx.input(|i| i.pointer.primary_down());
+        self.comparing = self.original_pinned
+            || (held_eye && focused && self.in_editor() && self.document_ready() && !was_editing)
+            || (shortcuts
+                && !self.showing_gallery()
+                && !self.slideshow_shortcut_down(&ctx)
+                && self.document_ready()
+                && ctx.input(|input| settings::compare_down(&self.config.input, input)));
         if ctx.current_pass_index() == 0 && shortcuts && !self.comparing {
             let keys = ctx.input(|input| {
                 input
@@ -965,12 +803,7 @@ impl Viewrs {
         {
             ui.disable();
         }
-        if !self.fullscreen {
-            self.tab_bar(ui);
-            if self.compare.is_none() && !self.showing_gallery() {
-                self.toolbar(ui, &mut action);
-            }
-        }
+        self.show_islands(ui, &mut action);
         if self.compare.is_some() {
             self.show_compare(ui);
             return;
@@ -991,44 +824,7 @@ impl Viewrs {
             }
             return;
         }
-        let language = self.language();
-        if let Some(index) = self.filmstrip.show(
-            ui,
-            self.viewer.directory(),
-            self.viewer.directory_gen,
-            self.fullscreen,
-            language,
-        ) && !self.settings.open
-            && self.export.is_none()
-            && !self.pixel.modal()
-        {
-            self.request(&ctx, PendingAction::Select(index));
-        }
         self.update_media(&ctx);
-        let source = self
-            .viewer
-            .current_image
-            .as_ref()
-            .filter(|image| !self.busy() && !self.viewer.loading() && !image.playing())
-            .map(|image| image.session.committed());
-        let playing = self
-            .viewer
-            .current_image
-            .as_ref()
-            .is_some_and(viewer::LoadedImage::playing);
-        let metadata = self
-            .viewer
-            .current_image
-            .as_ref()
-            .filter(|_| !self.viewer.loading());
-        let can_strip = self.editable() && !self.comparing;
-        if self
-            .inspector
-            .show(ui, language, source, playing, metadata, can_strip)
-            && can_strip
-        {
-            self.export_with_policy(&ctx, true);
-        }
         self.sync_title(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -1044,10 +840,25 @@ impl Viewrs {
                 {
                     ui.disable();
                 }
+                let full = ui.available_rect_before_wrap();
+                let area = if self.in_editor() {
+                    editor::safe_canvas(full)
+                } else {
+                    full
+                };
+                ctx.layer_painter(ui.layer_id())
+                    .with_clip_rect(full)
+                    .rect_filled(full, 0, self.canvas.background.fill(ui));
+                let mut content = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                content.set_clip_rect(area);
+                let ui = &mut content;
                 let percent = self.canvas.percent();
                 let preview = self.viewer.transition.is_some();
-                let (response, navigate) = self.canvas.paint(
-                    ui,
+                let response =
+                    ui.allocate_response(ui.available_size(), egui::Sense::click_and_drag());
+                self.canvas_menu(&response, &mut action, was_editing);
+                let navigate = self.canvas.paint(
+                    &response,
                     self.viewer
                         .transition
                         .as_ref()
@@ -1077,12 +888,12 @@ impl Viewrs {
                     && let Some(image) = &self.viewer.current_image
                 {
                     self.inspector.pick(
-                        ui,
                         &response,
                         &view.transform,
                         image.session.committed(),
                         image.session.size,
-                        language,
+                        self.language(),
+                        !self.parameter_open || self.inspector.open,
                     );
                 }
                 if self.comparing || preview {
@@ -1134,7 +945,7 @@ impl Viewrs {
                 self.pixel
                     .dialog(&ctx, self.language(), size, self.max_dimension)
         {
-            self.edit(&ctx, request);
+            self.apply_and_finish(&ctx, request);
         }
         if self.batch.is_some() {
             self.batch_dialog(&ctx);

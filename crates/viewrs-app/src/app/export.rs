@@ -1,3 +1,4 @@
+use crate::ui::{theme::GlassTheme, widgets::delayed_tooltip};
 mod target;
 #[cfg(test)]
 mod tests;
@@ -246,12 +247,11 @@ impl ExportDialog {
                     let (format, extension, _) = FORMATS[self.encoding.format];
                     let name = ui.label(label(Key::Destination));
                     let mut path = self.path.to_string_lossy().into_owned();
-                    if ui
+                    let destination = ui
                         .add(egui::TextEdit::singleline(&mut path).desired_width(f32::INFINITY))
-                        .labelled_by(name.id)
-                        .on_hover_text(path.as_str())
-                        .changed()
-                    {
+                        .labelled_by(name.id);
+                    delayed_tooltip(&destination, &GlassTheme::from_ui(ui), &path, None);
+                    if destination.changed() {
                         self.path = path.into();
                     }
                     if !matches_format(&self.path, format) {

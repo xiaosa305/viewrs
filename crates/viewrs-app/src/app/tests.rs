@@ -115,7 +115,8 @@ fn first_frame_defers_paths_across_passes_then_syncs_the_title_and_fits_fullscre
             .any(|cmd| matches!(cmd, ViewportCommand::Fullscreen(true)))
     );
     assert!(app.fullscreen);
-    assert!(app.canvas.percent().unwrap() > normal);
+    assert_eq!(app.canvas.percent(), Some(normal));
+    assert_eq!(app.canvas_rect, ctx.content_rect());
     let commands = frame(&ctx, &mut app, Some(InputKey::Escape), true);
     assert!(
         commands
@@ -785,21 +786,183 @@ fn local_edits_support_brush_and_rectangle_and_leave_annotations_unchanged() {
     }
 }
 
+fn icon_center(ctx: &egui::Context, app: &Viewrs, key: Key) -> egui::Pos2 {
+    let label = text(app.language(), key);
+    let id = ctx
+        .data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("icon-button", label))))
+        .unwrap_or_else(|| panic!("missing {key:?}"));
+    let response = ctx
+        .read_response(id)
+        .unwrap_or_else(|| panic!("missing response {key:?}"));
+    assert!(response.interact_rect.is_positive(), "{key:?}");
+    response.interact_rect.center()
+}
+
+fn chrome_pointer(pos: egui::Pos2, pressed: bool) -> egui::Event {
+    egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    }
+}
+
+#[test]
+fn chrome_buttons_change_window_and_guard_unsaved_close() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    for (key, maximized, fullscreen, command) in [
+        (
+            Key::Minimize,
+            false,
+            false,
+            ViewportCommand::Minimized(true),
+        ),
+        (
+            Key::Maximize,
+            false,
+            false,
+            ViewportCommand::Maximized(true),
+        ),
+        (Key::Restore, true, false, ViewportCommand::Maximized(false)),
+        (
+            Key::ExitFullscreen,
+            false,
+            true,
+            ViewportCommand::Fullscreen(false),
+        ),
+        (Key::Close, false, true, ViewportCommand::Close),
+    ] {
+        let mut input = egui::RawInput::default();
+        let viewport = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+        viewport.maximized = Some(maximized);
+        viewport.fullscreen = Some(fullscreen);
+        let mut output = ctx.run_ui(input.clone(), |ui| app.show(ui));
+        output.textures_delta.clear();
+        let id = ctx
+            .data(|d| {
+                d.get_temp::<egui::Id>(egui::Id::unique((
+                    "window-button",
+                    text(app.language(), key),
+                )))
+            })
+            .unwrap();
+        let pos = ctx.read_response(id).unwrap().interact_rect.center();
+        assert!(chrome::controls_rect(ctx.content_rect()).contains(pos));
+        input.events = vec![
+            egui::Event::PointerMoved(pos),
+            chrome_pointer(pos, true),
+            chrome_pointer(pos, false),
+        ];
+        let mut output = ctx.run_ui(input, |ui| app.show(ui));
+        output.textures_delta.clear();
+        let commands = &output.viewport_output[&egui::ViewportId::ROOT].commands;
+        if key == Key::Close {
+            assert!(matches!(app.pending, Some(PendingAction::Close)));
+            assert!(app.dirty());
+            assert!(!commands.contains(&command));
+        } else {
+            assert!(commands.contains(&command), "{key:?} {commands:?}");
+        }
+    }
+}
+
 fn tool_position(ctx: &egui::Context, app: &mut Viewrs, key: Key) -> egui::Pos2 {
-    let mut output = ctx.run_ui(Default::default(), |ui| app.show(ui));
-    output.textures_delta.clear();
-    let label = text(app.config.language, key);
-    output
+    if matches!(key, Key::RotateRight | Key::Resize | Key::Crop) && !app.editing_pixels {
+        click_tool(ctx, app, Key::EditTools);
+    }
+    if matches!(
+        key,
+        Key::Settings | Key::Batch | Key::StarsOnly | Key::FileMenu | Key::StopSlideshow
+    ) && !egui::Popup::is_any_open(ctx)
+        && !(app.showing_gallery() && key == Key::StarsOnly)
+    {
+        click_tool(ctx, app, Key::More);
+    }
+    let label = text(app.language(), key);
+    canvas_input(ctx, app, vec![]);
+    let output = canvas_input(ctx, app, vec![]);
+    if app.in_editor()
+        && let Some(id) =
+            ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("icon-button", label))))
+        && let Some(rail) = ctx.read_response(egui::Id::unique("edit-rail"))
+    {
+        for _ in 0..42 {
+            let Some(response) = ctx.read_response(id) else {
+                break;
+            };
+            if response.layer_id != rail.layer_id
+                || response.interact_rect.contains(response.rect.center())
+            {
+                break;
+            }
+            let mut event = wheel_event();
+            if let egui::Event::MouseWheel {
+                unit,
+                delta,
+                source,
+                ..
+            } = &mut event
+            {
+                *source = egui::MouseWheelSource::Trackpad;
+                *unit = egui::MouseWheelUnit::Point;
+                delta.y = if response.rect.center().y > rail.rect.center().y {
+                    -28.
+                } else {
+                    28.
+                };
+            }
+            canvas_input(
+                ctx,
+                app,
+                vec![egui::Event::PointerMoved(rail.rect.center()), event],
+            );
+            canvas_input(ctx, app, vec![]);
+            canvas_input(ctx, app, vec![]);
+        }
+    }
+    if matches!(
+        key,
+        Key::Crop
+            | Key::Rectangle
+            | Key::RoundedRect
+            | Key::Line
+            | Key::Ellipse
+            | Key::Arrow
+            | Key::Callout
+            | Key::Freehand
+            | Key::Highlighter
+            | Key::TextBox
+            | Key::Select
+            | Key::EditTools
+            | Key::AnnotationTools
+            | Key::ColorTools
+            | Key::Picker
+            | Key::Reset
+            | Key::FinishEdit
+            | Key::Mosaic
+            | Key::Blur
+    ) {
+        return icon_center(ctx, app, key);
+    }
+    if let Some(pos) = output
         .shapes
         .iter()
         .rev()
         .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(t) if t.galley.text() == label => {
+            egui::Shape::Text(t)
+                if t.galley.text() == label
+                    && shape.clip_rect.contains(t.visual_bounding_rect().center()) =>
+            {
                 Some(t.visual_bounding_rect().center())
             }
             _ => None,
         })
-        .unwrap()
+    {
+        return pos;
+    }
+    icon_center(ctx, app, key)
 }
 
 pub(super) fn click_tool(ctx: &egui::Context, app: &mut Viewrs, key: Key) {
@@ -948,6 +1111,12 @@ pub(super) fn annotation_app(ctx: &egui::Context, album: &Album) -> Viewrs {
 
 fn start_text(ctx: &egui::Context, app: &mut Viewrs) {
     click_tool(ctx, app, Key::TextBox);
+    assert_eq!(
+        app.annotation.card_title(),
+        Key::TextBox,
+        "{:?}",
+        app.islands
+    );
     let center = app.canvas_rect.center();
     draw_gesture(
         ctx,
@@ -958,6 +1127,56 @@ fn start_text(ctx: &egui::Context, app: &mut Viewrs) {
     assert!(app.annotation.editing());
     frame(ctx, app, None, false);
     canvas_input(ctx, app, vec![egui::Event::Text("Bt+01".into())]);
+}
+
+#[test]
+fn chrome_fullscreen_close_consumes_inline_input_and_preserves_failed_drafts() {
+    for reject in [false, true] {
+        let ctx = egui::Context::default();
+        let album = Album::new();
+        let mut app = annotation_app(&ctx, &album);
+        start_text(&ctx, &mut app);
+        frame(&ctx, &mut app, None, true);
+        if reject {
+            let work = app
+                .viewer
+                .current_image
+                .as_mut()
+                .unwrap()
+                .session
+                .working
+                .as_mut()
+                .unwrap();
+            work.history
+                .set_limits(viewrs_core::HistoryLimits::new(16, None));
+            work.history.mark_saved();
+        }
+        let pos = icon_center(&ctx, &app, Key::Close);
+        assert!(app.fullscreen && chrome::controls_rect(ctx.content_rect()).contains(pos));
+        let out = canvas_input(
+            &ctx,
+            &mut app,
+            vec![
+                egui::Event::Paste("final".repeat(10)),
+                egui::Event::PointerMoved(pos),
+                chrome_pointer(pos, true),
+                chrome_pointer(pos, false),
+            ],
+        );
+        assert!(
+            !out.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .contains(&ViewportCommand::Close)
+        );
+        if reject {
+            assert!(app.annotation.editing() && app.pending.is_none());
+            assert_eq!(app.viewer.error, Some(Key::EditBudgetExceeded));
+        } else {
+            assert!(matches!(app.pending, Some(PendingAction::Close)));
+            assert!(app.session().unwrap().annotations().unwrap().annotations().iter().any(
+                |item|matches!(&item.kind, AnnotationKind::TextBox{text,..} if text==&format!("Bt+01{}", "final".repeat(10)))));
+        }
+    }
 }
 
 #[test]
@@ -1186,25 +1405,41 @@ fn document_and_viewer_controls_fit_default_window_in_both_languages() {
     for language in [Language::ZhCn, Language::EnUs] {
         app.config.language = language;
         frame(&ctx, &mut app, None, false);
-        let output = canvas_input(&ctx, &mut app, vec![]);
+        canvas_input(&ctx, &mut app, vec![]);
+        let screen = ctx.content_rect();
         for key in [
             Key::Export,
             Key::Copy,
-            Key::Compare,
+            Key::Inspector,
+            Key::Gallery,
             Key::CompareView,
             Key::Slideshow,
-            Key::Undo,
-            Key::Redo,
             Key::Fit,
             Key::Fullscreen,
-            Key::OnTop,
-            Key::SwitchLanguage,
+            Key::More,
+            Key::Star,
+            Key::Filmstrip,
+            Key::ZoomIn,
+            Key::ZoomOut,
+            Key::Previous,
+            Key::Next,
         ] {
-            let label = text(language, key);
-            assert!(output.shapes.iter().any(|shape|{
-                matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==label && t.visual_bounding_rect().right()<880.0)
-            }),"{label}");
+            assert!(screen.contains(icon_center(&ctx, &app, key)), "{key:?}");
         }
+        click_tool(&ctx, &mut app, Key::EditTools);
+        frame(&ctx, &mut app, None, false);
+        for key in [Key::Compare, Key::Undo, Key::Redo] {
+            assert!(screen.contains(icon_center(&ctx, &app, key)), "{key:?}");
+        }
+        click_tool(&ctx, &mut app, Key::FinishEdit);
+        click_tool(&ctx, &mut app, Key::More);
+        for key in [Key::OnTop, Key::SwitchLanguage] {
+            assert!(
+                screen.contains(tool_position(&ctx, &mut app, key)),
+                "{key:?}"
+            );
+        }
+        frame(&ctx, &mut app, Some(InputKey::Escape), false);
     }
 }
 
@@ -1322,6 +1557,18 @@ fn edit_annotate_copy_and_save_as_round_trip_preserves_the_open_source_and_histo
     .unwrap();
     assert_eq!(decoded.as_rgba_buffer(), &expected);
     assert_eq!(fs::read_dir(&album.0).unwrap().count(), 3);
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![egui::Event::Key {
+            key: InputKey::Backslash,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+    );
+    assert!(!app.comparing);
     app.history(&ctx, false);
     settle_job(&ctx, &mut app);
     assert!(app.dirty());
@@ -1514,6 +1761,38 @@ fn animated_frame_is_frozen_for_annotation_and_protected_on_export_then_released
     let ctx = egui::Context::default();
     let mut app = loaded_media(&ctx, path.clone());
     assert!(app.session().unwrap().source.animated());
+    app.filmstrip.expanded = true;
+    app.success(&ctx, Key::Copied);
+    for _ in 0..3 {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(320., 240.),
+                )),
+                ..Default::default()
+            },
+            |ui| app.show(ui),
+        );
+        output.textures_delta.clear();
+        let bounds = output
+            .shapes
+            .iter()
+            .find_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) if t.galley.text() == text(app.language(), Key::Copied) => {
+                    Some(t.visual_bounding_rect())
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert!(
+            app.islands.iter().all(|r| !r.intersects(bounds)),
+            "{bounds:?} {:?}",
+            app.islands
+        );
+    }
+    app.filmstrip.expanded = false;
+    frame(&ctx, &mut app, None, false);
     click_tool(&ctx, &mut app, Key::NextFrame);
     let deadline = Instant::now() + Duration::from_secs(5);
     while app.session().unwrap().source.frame != 1 {
@@ -1715,7 +1994,7 @@ fn wheel_navigation_uses_unsaved_guard_only_over_canvas() {
         &ctx,
         &mut app,
         vec![
-            egui::Event::PointerMoved(egui::pos2(20., 8.)),
+            egui::Event::PointerMoved(egui::pos2(40., 34.)),
             wheel_event(),
         ],
     );
@@ -1745,7 +2024,11 @@ fn filmstrip_click_waits_for_discard_and_preserves_directory_generation() {
     frame(&ctx, &mut app, None, false);
     frame(&ctx, &mut app, None, false);
     let generation = app.viewer.directory_gen;
-    let pos = egui::pos2(116., app.canvas_rect.bottom() + 30.);
+    let strip = ctx
+        .read_response(egui::Id::unique("filmstrip"))
+        .unwrap()
+        .rect;
+    let pos = egui::pos2(strip.left() + 116., strip.center().y);
     let button = |pressed| egui::Event::PointerButton {
         pos,
         button: egui::PointerButton::Primary,
@@ -2101,7 +2384,12 @@ fn compact_hidpi_panels_leave_a_canvas_and_inspector_wheel_does_not_zoom() {
             let texture = app.session().unwrap().texture.id();
             assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Mesh(mesh) if mesh.texture_id==texture && canvas.contains_rect(s.clip_rect))));
             let scale = app.canvas.percent();
-            let pos = egui::pos2(canvas.right() + 20., canvas.center().y);
+            let pos = ctx
+                .read_response(egui::Id::unique("parameter-card"))
+                .unwrap()
+                .rect
+                .center();
+            assert!(canvas.contains(pos));
             render(
                 &mut app,
                 vec![egui::Event::PointerMoved(pos), wheel_event()],
@@ -2576,4 +2864,854 @@ fn saved_and_undone_edits_retain_their_original_icc_mode_across_tab_changes() {
     app.history(&ctx, true);
     settle_workspace(&ctx, &mut app);
     assert!(!app.dirty() && app.session().unwrap().can_undo());
+}
+
+#[test]
+fn chrome_edges_and_drag_commands() {
+    use crate::ui::chrome::{drag_rect, resize_at};
+    use egui::Event::PointerMoved;
+    use egui::{ResizeDirection::*, pos2};
+    let ctx = egui::Context::default();
+    let mut app = Viewrs::new(AppConfig::default(), true, vec![], ctx.clone(), 8192).unwrap();
+    frame(&ctx, &mut app, None, false);
+    let screen = ctx.content_rect();
+    let drag = drag_rect(screen, 120., 500.);
+    assert!(!drag.contains(pos2(119., 25.)) && !drag.contains(pos2(501., 25.)));
+    assert!(drag.contains(pos2(200., 25.)) && !drag.contains(pos2(200., 51.)));
+    assert_eq!(resize_at(screen, pos2(6., 6.)), None);
+    let mut send = |maximized, fullscreen, events| {
+        let mut input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        let vp = input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+        vp.maximized = Some(maximized);
+        vp.fullscreen = Some(fullscreen);
+        let mut out = ctx.run_ui(input, |ui| app.show(ui));
+        out.textures_delta.clear();
+        out.viewport_output
+            .remove(&egui::ViewportId::ROOT)
+            .unwrap()
+            .commands
+    };
+    send(false, false, vec![]);
+    let p = pos2(340., 30.);
+    send(false, false, vec![PointerMoved(p), chrome_pointer(p, true)]);
+    let moved = pos2(380., 30.);
+    assert!(send(false, false, vec![PointerMoved(moved)]).contains(&ViewportCommand::StartDrag));
+    send(false, false, vec![chrome_pointer(moved, false)]);
+    let click = vec![
+        PointerMoved(p),
+        chrome_pointer(p, true),
+        chrome_pointer(p, false),
+    ];
+    send(false, false, click.clone());
+    assert!(send(false, false, click).contains(&ViewportCommand::Maximized(true)));
+    for (x, y, direction) in [
+        (1., 1., NorthWest),
+        (879., 1., NorthEast),
+        (1., 559., SouthWest),
+        (879., 559., SouthEast),
+        (5., 80., West),
+        (875., 80., East),
+        (40., 5., North),
+        (40., 555., South),
+    ] {
+        let p = pos2(x, y);
+        for (max, full) in [(false, false), (true, false), (false, true)] {
+            let commands = send(
+                max,
+                full,
+                vec![
+                    PointerMoved(p),
+                    chrome_pointer(p, true),
+                    chrome_pointer(p, false),
+                ],
+            );
+            assert_eq!(
+                commands.contains(&ViewportCommand::BeginResize(direction)),
+                !max && !full
+            );
+        }
+    }
+}
+
+#[test]
+fn floating_navigation_and_tabs_stay_inside_compact_canvas() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320., 240.));
+    for tabs in [1, 2] {
+        if tabs == 2 {
+            app.request(&ctx, PendingAction::NewTab(album.0.join("2.pbm")));
+            settle_workspace(&ctx, &mut app);
+        }
+        for dpi in [1., 1.25, 1.5, 2.] {
+            for _ in 0..3 {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&egui::ViewportId::ROOT)
+                    .unwrap()
+                    .native_pixels_per_point = Some(dpi);
+                let mut output = ctx.run_ui(input, |ui| app.show(ui));
+                output.textures_delta.clear();
+            }
+            assert_eq!(app.canvas_rect, screen);
+            assert_eq!(app.islands.len(), 4);
+            for (i, rect) in app.islands.iter().enumerate() {
+                assert!(
+                    screen.contains_rect(*rect),
+                    "{tabs} {dpi} {:?}",
+                    app.islands
+                );
+                assert!(
+                    !app.islands[..i].iter().any(|other| other.intersects(*rect)),
+                    "{tabs} {dpi} {:?}",
+                    app.islands
+                );
+            }
+            for key in [
+                Key::More,
+                Key::Previous,
+                Key::Next,
+                Key::ZoomOut,
+                Key::ZoomIn,
+                Key::Minimize,
+                Key::Close,
+            ] {
+                assert!(screen.contains(icon_center(&ctx, &app, key)), "{key:?}");
+            }
+            if tabs == 2 {
+                assert!(app.islands[1].contains(icon_center(&ctx, &app, Key::NewTab)));
+            }
+        }
+        click_tool(&ctx, &mut app, Key::More);
+        assert!(egui::Popup::is_any_open(&ctx));
+        let pos = tool_position(&ctx, &mut app, Key::Gallery);
+        assert!(screen.contains(pos));
+        frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    }
+}
+
+#[test]
+fn floating_controls_hide_together_and_wake_without_changing_canvas() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    app.filmstrip.expanded = true;
+    let screen = ctx.content_rect();
+    let start = ctx.input(|i| i.time) + 1.;
+    let render = |app: &mut Viewrs, seconds: f64, events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                events,
+                time: Some(start + seconds),
+                ..Default::default()
+            },
+            |ui| app.show(ui),
+        );
+        out.textures_delta.clear();
+        assert_eq!(
+            app.canvas_rect,
+            if app.in_editor() {
+                editor::safe_canvas(screen)
+            } else {
+                screen
+            }
+        );
+    };
+    let moved = egui::Event::PointerMoved;
+    render(&mut app, 0., vec![moved(screen.center())]);
+    render(&mut app, 2.5, vec![]);
+    assert_eq!(app.islands.len(), 5);
+    render(&mut app, 2.73, vec![]);
+    assert!(app.islands.is_empty());
+    render(
+        &mut app,
+        3.,
+        vec![moved(screen.right_top() - egui::vec2(2., -2.))],
+    );
+    render(&mut app, 3.13, vec![]);
+    assert_eq!(app.islands.len(), 5);
+    render(&mut app, 6., vec![]);
+    assert_eq!(app.islands.len(), 5);
+    let nav = icon_center(&ctx, &app, Key::ZoomIn);
+    render(&mut app, 6.2, vec![moved(nav)]);
+    render(&mut app, 8.99, vec![]);
+    assert_eq!(app.islands.len(), 5);
+    render(&mut app, 9., vec![moved(screen.center())]);
+    render(&mut app, 12., vec![]);
+    assert!(app.islands.is_empty());
+    render(
+        &mut app,
+        12.1,
+        vec![press(InputKey::B, egui::Modifiers::NONE)],
+    );
+    render(&mut app, 12.23, vec![]);
+    assert_eq!(app.islands.len(), 5);
+    render(&mut app, 15., vec![]);
+    assert!(app.islands.is_empty());
+    render(&mut app, 15.1, vec![egui::Event::WindowFocused(false)]);
+    render(&mut app, 15.23, vec![]);
+    assert_eq!(app.islands.len(), 5);
+    app.inspector.picking = true;
+    render(&mut app, 22., vec![]);
+    assert!(!app.islands.is_empty());
+    app.inspector.picking = false;
+    app.settings.open = true;
+    render(&mut app, 26., vec![]);
+    assert!(!app.islands.is_empty());
+}
+
+#[test]
+fn compact_menu_fit_and_actual_size_apply_while_canvas_events_are_blocked() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let path = album.0.join("long.pbm");
+    let mut bytes = b"P4\n8 960\n".to_vec();
+    bytes.resize(bytes.len() + 960, 0);
+    fs::write(&path, bytes).unwrap();
+    let mut app = loaded_media(&ctx, path);
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(320., 240.),
+            )),
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    out.textures_delta.clear();
+    assert_eq!(app.canvas.percent(), Some(25.));
+    for (key, percent) in [(Key::Actual, 100.), (Key::Fit, 25.)] {
+        click_tool(&ctx, &mut app, Key::More);
+        click_tool(&ctx, &mut app, key);
+        assert_eq!(app.canvas.percent(), Some(percent), "{key:?}");
+        assert!(!egui::Popup::is_any_open(&ctx));
+    }
+}
+
+#[test]
+fn failed_tab_keeps_switch_close_and_add_accessible() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    let first = app.viewer.tabs.active().unwrap();
+    app.request(&ctx, PendingAction::NewTab(album.0.join("2.pbm")));
+    settle_workspace(&ctx, &mut app);
+    let healthy = app.viewer.tabs.active();
+    fs::remove_file(album.0.join("1.pbm")).unwrap();
+    app.request(&ctx, PendingAction::Activate(first));
+    settle_workspace(&ctx, &mut app);
+    assert!(app.viewer.current_image.is_none() && app.viewer.error.is_some());
+    let out = canvas_input(&ctx, &mut app, vec![]);
+    let pos = out
+        .shapes
+        .iter()
+        .find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "2.pbm" => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .unwrap();
+    for key in [Key::NewTab, Key::CloseTab] {
+        assert!(ctx.content_rect().contains(icon_center(&ctx, &app, key)));
+    }
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(pos),
+            chrome_pointer(pos, true),
+            chrome_pointer(pos, false),
+        ],
+    );
+    settle_workspace(&ctx, &mut app);
+    assert_eq!(app.viewer.tabs.active(), healthy);
+    assert!(app.session().is_some());
+}
+
+#[test]
+fn editor_reset_keeps_inline_draft_until_confirm_and_never_discards_history() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    start_text(&ctx, &mut app);
+    let before = app
+        .session()
+        .unwrap()
+        .working
+        .as_ref()
+        .unwrap()
+        .history
+        .stats();
+    click_tool(&ctx, &mut app, Key::Reset);
+    assert!(app.annotation.editing());
+    assert_eq!(
+        before,
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .history
+            .stats()
+    );
+    let pos = icon_center(&ctx, &app, Key::FinishEdit);
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::Text("Final".into()),
+            egui::Event::PointerMoved(pos),
+            chrome_pointer(pos, true),
+            chrome_pointer(pos, false),
+        ],
+    );
+    assert!(!app.in_editor() && app.dirty());
+    let doc = app.session().unwrap().annotations().unwrap();
+    assert!(
+        matches!(&doc.annotations()[0].kind,AnnotationKind::TextBox{text,..} if text=="Bt+01Final")
+    );
+}
+
+#[test]
+fn editor_crop_reset_failure_and_confirmation_preserve_selection_and_saved_file() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    let path = album.0.join("1.pbm");
+    let original = fs::read(&path).unwrap();
+    click_tool(&ctx, &mut app, Key::EditTools);
+    assert!(app.editing_pixels && app.pixel.active() && app.pixel.card_open());
+    click_tool(&ctx, &mut app, Key::HidePanel);
+    assert!(!app.pixel.card_open());
+    let size = app.session().unwrap().size;
+    let center = app.canvas_rect.center();
+    let select = |app: &mut Viewrs| {
+        draw_gesture(
+            &ctx,
+            app,
+            center - egui::vec2(62., 33.),
+            center + egui::vec2(62., 33.),
+        )
+    };
+    select(&mut app);
+    assert!(app.pixel.confirm(size).unwrap().is_some());
+    let before = app
+        .session()
+        .unwrap()
+        .working
+        .as_ref()
+        .unwrap()
+        .history
+        .stats();
+    click_tool(&ctx, &mut app, Key::Reset);
+    assert!(app.pixel.confirm(size).unwrap().is_none());
+    assert_eq!(
+        before,
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .history
+            .stats()
+    );
+    select(&mut app);
+    let work = app
+        .viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .working
+        .as_mut()
+        .unwrap();
+    work.history
+        .set_limits(viewrs_core::HistoryLimits::new(16, None));
+    click_tool(&ctx, &mut app, Key::FinishEdit);
+    settle_job(&ctx, &mut app);
+    assert_eq!(app.viewer.error, Some(Key::EditBudgetExceeded));
+    assert!(app.editing_pixels && app.pixel.confirm(size).unwrap().is_some());
+    let work = app
+        .viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .working
+        .as_mut()
+        .unwrap();
+    work.history.set_limits(Default::default());
+    click_tool(&ctx, &mut app, Key::FinishEdit);
+    settle_job(&ctx, &mut app);
+    assert!(!app.in_editor() && app.dirty());
+    assert_ne!(app.session().unwrap().size, size);
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn editor_rail_modes_cards_and_reset_leave_no_canvas_drift() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    frame(&ctx, &mut app, Some(InputKey::Plus), false);
+    let before = app.canvas.view.as_ref().unwrap().transform;
+    for _ in 0..2 {
+        click_tool(&ctx, &mut app, Key::EditTools);
+        frame(&ctx, &mut app, None, false);
+        let rail = ctx
+            .read_response(egui::Id::unique("edit-rail"))
+            .unwrap()
+            .rect;
+        assert_eq!(rail.width(), 52.);
+        assert_eq!(rail.right(), ctx.content_rect().right() - 14.);
+        assert_eq!(rail.center().y, ctx.content_rect().center().y);
+        assert!(!rail.intersects(app.canvas_rect));
+        assert!(rail.contains(icon_center(&ctx, &app, Key::FinishEdit)));
+        click_tool(&ctx, &mut app, Key::Crop);
+        assert!(!app.pixel.card_open() && app.pixel.active());
+        click_tool(&ctx, &mut app, Key::Inspector);
+        assert!(app.inspector.open);
+        click_tool(&ctx, &mut app, Key::Mosaic);
+        assert!(!app.inspector.open);
+        assert!(app.pixel.card_open() && app.pixel.card_title() == Key::Mosaic);
+        click_tool(&ctx, &mut app, Key::AnnotationTools);
+        settle_job(&ctx, &mut app);
+        assert!(app.annotating);
+        click_tool(&ctx, &mut app, Key::ColorTools);
+        assert!(app.color.open && app.parameter_open);
+        click_tool(&ctx, &mut app, Key::Cool);
+        assert!(app.color.adjustment.changed());
+        click_tool(&ctx, &mut app, Key::Reset);
+        assert!(!app.color.adjustment.changed() && app.canvas.color_preview.is_none());
+        click_tool(&ctx, &mut app, Key::Picker);
+        assert!(app.inspector.picking && app.parameter_open);
+        click_tool(&ctx, &mut app, Key::HidePanel);
+        assert!(app.inspector.picking && !app.parameter_open);
+        click_tool(&ctx, &mut app, Key::Picker);
+        assert!(app.inspector.picking && app.parameter_open);
+        click_tool(&ctx, &mut app, Key::FinishEdit);
+        frame(&ctx, &mut app, None, false);
+        assert_eq!(app.canvas_rect, ctx.content_rect());
+        assert_eq!(app.canvas.view.as_ref().unwrap().transform, before);
+        assert!(!app.dirty());
+    }
+}
+
+#[test]
+fn editor_short_rail_scrolls_to_bottom_and_back_without_zoom_or_navigation() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    click_tool(&ctx, &mut app, Key::EditTools);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320., 240.));
+    for _ in 0..3 {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.show(ui),
+        );
+        out.textures_delta.clear();
+    }
+    assert!(!app.pixel.card_open());
+    let zoom = app.canvas.percent();
+    let page = app.viewer.displayed_position();
+    for key in [Key::Fit, Key::Actual, Key::ZoomIn, Key::ZoomOut] {
+        assert!(screen.contains(icon_center(&ctx, &app, key)));
+    }
+    let rail = ctx
+        .read_response(egui::Id::unique("edit-rail"))
+        .unwrap()
+        .rect;
+    for key in [Key::FinishEdit, Key::EditTools] {
+        assert!(rail.contains(tool_position(&ctx, &mut app, key)));
+    }
+    assert_eq!(zoom, app.canvas.percent());
+    assert_eq!(page, app.viewer.displayed_position());
+    click_tool(&ctx, &mut app, Key::FinishEdit);
+    assert!(!app.in_editor());
+}
+
+#[test]
+fn editor_confirm_failed_inline_commit_preserves_the_same_frame_input() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    start_text(&ctx, &mut app);
+    let pos = icon_center(&ctx, &app, Key::FinishEdit);
+    let work = app
+        .viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .working
+        .as_mut()
+        .unwrap();
+    work.history
+        .set_limits(viewrs_core::HistoryLimits::new(16, None));
+    let extra = "finishing".repeat(12);
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::Text(extra.clone()),
+            egui::Event::PointerMoved(pos),
+            chrome_pointer(pos, true),
+            chrome_pointer(pos, false),
+        ],
+    );
+    assert!(app.annotation.editing() && app.annotating);
+    assert_eq!(app.viewer.error, Some(Key::EditBudgetExceeded));
+    let work = app
+        .viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .working
+        .as_mut()
+        .unwrap();
+    work.history.set_limits(Default::default());
+    click_tool(&ctx, &mut app, Key::FinishEdit);
+    assert!(!app.in_editor());
+    let doc = app.session().unwrap().annotations().unwrap();
+    assert!(
+        matches!(&doc.annotations()[0].kind,AnnotationKind::TextBox{text,..} if text==&format!("Bt+01{extra}"))
+    );
+}
+
+fn right_click(ctx: &egui::Context, app: &mut Viewrs, pos: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Secondary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    canvas_input(
+        ctx,
+        app,
+        vec![egui::Event::PointerMoved(pos), button(true), button(false)],
+    );
+}
+
+fn click_menu_label(ctx: &egui::Context, app: &mut Viewrs, key: Key) {
+    let label = text(app.language(), key);
+    canvas_input(ctx, app, vec![]);
+    let out = canvas_input(ctx, app, vec![]);
+    let pos = out
+        .shapes
+        .iter()
+        .rev()
+        .find_map(|shape| match &shape.shape {
+            egui::Shape::Text(t)
+                if t.galley.text() == label
+                    && shape.clip_rect.contains(t.visual_bounding_rect().center()) =>
+            {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("missing menu item {key:?}"));
+    canvas_input(
+        ctx,
+        app,
+        vec![
+            egui::Event::PointerMoved(pos),
+            chrome_pointer(pos, true),
+            chrome_pointer(pos, false),
+        ],
+    );
+}
+
+fn choose_canvas(ctx: &egui::Context, app: &mut Viewrs, key: Key) {
+    canvas_input(ctx, app, vec![]);
+    right_click(ctx, app, app.canvas_rect.center());
+    let id = egui::Id::unique("canvas-menu");
+    assert!(egui::Popup::is_id_open(ctx, id), "open {key:?}");
+    click_menu_label(ctx, app, key);
+    assert!(!egui::Popup::is_id_open(ctx, id), "close {key:?}");
+}
+
+#[test]
+fn canvas_menu_isolates_islands_routes_image_operations_and_tracks_shortcuts() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    app.switch_language();
+    frame(&ctx, &mut app, None, false);
+    let pos = icon_center(&ctx, &app, Key::ZoomIn);
+    right_click(&ctx, &mut app, pos);
+    assert!(!egui::Popup::is_any_open(&ctx));
+    app.config
+        .input
+        .rebind(
+            viewrs_core::BindableAction::ActualSize,
+            settings::chord(InputKey::K, egui::Modifiers::CTRL).unwrap(),
+        )
+        .unwrap();
+    frame(&ctx, &mut app, Some(InputKey::Plus), false);
+    let previous = app.canvas.percent().unwrap();
+    right_click(&ctx, &mut app, ctx.content_rect().center());
+    let out = canvas_input(&ctx, &mut app, vec![]);
+    assert!(
+        out.shapes
+            .iter()
+            .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()=="Ctrl+K"))
+    );
+    assert!(egui::Popup::is_any_open(&ctx));
+    let texture = app.session().unwrap().texture.id();
+    assert!(out.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Mesh(mesh) if mesh.texture_id==texture && mesh.vertices.iter().all(|v|v.color==egui::Color32::WHITE))));
+    assert!(out.shapes.iter().any(|shape|matches!(&shape.shape,egui::Shape::Text(t) if t.galley.text()==text(app.language(),Key::Inspector) && shape.clip_rect.contains_rect(t.visual_bounding_rect()))));
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![wheel_event(), press(InputKey::B, egui::Modifiers::NONE)],
+    );
+    assert_eq!(app.canvas.background, Background::Checkerboard);
+    assert_eq!(app.canvas.percent(), Some(previous));
+    click_menu_label(&ctx, &mut app, Key::Actual);
+    assert_eq!(app.canvas.percent(), Some(100.));
+    choose_canvas(&ctx, &mut app, Key::RotateRight);
+    settle_job(&ctx, &mut app);
+    assert!(app.dirty());
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .history
+            .undo_len(),
+        1
+    );
+    choose_canvas(&ctx, &mut app, Key::Export);
+    assert!(app.export.is_some());
+    right_click(&ctx, &mut app, ctx.content_rect().center());
+    assert!(!egui::Popup::is_id_open(
+        &ctx,
+        egui::Id::unique("canvas-menu")
+    ));
+}
+
+#[test]
+fn edit_menu_original_preview_is_reversible_and_blocks_changes() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    click_tool(&ctx, &mut app, Key::EditTools);
+    choose_canvas(&ctx, &mut app, Key::Compare);
+    frame(&ctx, &mut app, Some(InputKey::Enter), false);
+    assert!(app.original_pinned && app.comparing && !app.busy());
+    let old = app
+        .session()
+        .unwrap()
+        .working
+        .as_ref()
+        .unwrap()
+        .history
+        .stats();
+    click_tool(&ctx, &mut app, Key::Undo);
+    frame(&ctx, &mut app, None, false);
+    assert!(!app.busy() && app.original_pinned);
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .history
+            .stats(),
+        old
+    );
+    choose_canvas(&ctx, &mut app, Key::Compare);
+    assert!(!app.comparing);
+    choose_canvas(&ctx, &mut app, Key::Compare);
+    frame(&ctx, &mut app, Some(InputKey::Escape), false);
+    assert!(!app.comparing && app.pixel.active());
+    choose_canvas(&ctx, &mut app, Key::Compare);
+    canvas_input(&ctx, &mut app, vec![egui::Event::WindowFocused(false)]);
+    assert!(!app.original_pinned);
+    choose_canvas(&ctx, &mut app, Key::Compare);
+    click_tool(&ctx, &mut app, Key::ColorTools);
+    assert!(!app.original_pinned && app.color.open);
+    choose_canvas(&ctx, &mut app, Key::Undo);
+    settle_job(&ctx, &mut app);
+    assert!(!app.dirty());
+}
+
+#[cfg(windows)]
+#[test]
+fn canvas_file_actions_go_through_unsaved_guard_before_touching_disk() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = edited_app(&ctx, &album);
+    let path = album.0.join("1.pbm");
+    let original = fs::read(&path).unwrap();
+    for key in [Key::FileRename, Key::FileTrash] {
+        choose_canvas(&ctx, &mut app, key);
+        settle_workspace(&ctx, &mut app);
+        assert!(matches!(app.pending, Some(PendingAction::File(..))));
+        assert!(app.dirty() && app.file_dialog.is_none());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        click_tool(&ctx, &mut app, Key::Cancel);
+    }
+}
+
+#[test]
+fn compact_more_menu_reaches_last_options_without_canvas_zoom() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320., 240.));
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| app.show(ui),
+    );
+    out.textures_delta.clear();
+    click_tool(&ctx, &mut app, Key::More);
+    canvas_input(&ctx, &mut app, vec![]);
+    let more = ctx
+        .data(|d| {
+            d.get_temp::<egui::Id>(egui::Id::unique((
+                "icon-button",
+                text(app.language(), Key::More),
+            )))
+        })
+        .unwrap();
+    let id = egui::Popup::default_response_id(&ctx.read_response(more).unwrap());
+    let rect = ctx.read_response(id).unwrap().rect;
+    assert!(screen.contains_rect(rect), "{rect:?}");
+    let zoom = app.canvas.percent();
+    for _ in 0..12 {
+        canvas_input(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(rect.center()), wheel_event()],
+        );
+    }
+    for _ in 0..20 {
+        canvas_input(&ctx, &mut app, vec![]);
+    }
+    assert_eq!(app.canvas.percent(), zoom);
+    click_menu_label(&ctx, &mut app, Key::Settings);
+    assert!(app.settings.open);
+}
+
+#[test]
+fn held_original_button_blocks_same_frame_and_following_history_and_crop_keys() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    click_tool(&ctx, &mut app, Key::EditTools);
+    let center = app.canvas_rect.center();
+    draw_gesture(
+        &ctx,
+        &mut app,
+        center - egui::vec2(58., 35.),
+        center + egui::vec2(58., 35.),
+    );
+    let size = app.session().unwrap().size;
+    assert!(app.pixel.confirm(size).unwrap().is_some());
+    let history = app
+        .session()
+        .unwrap()
+        .working
+        .as_ref()
+        .unwrap()
+        .history
+        .stats();
+    let eye = tool_position(&ctx, &mut app, Key::Compare);
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(eye),
+            chrome_pointer(eye, true),
+            press(InputKey::Z, egui::Modifiers::CTRL),
+        ],
+    );
+    assert!(app.comparing && !app.busy());
+    for (key, mods) in [
+        (InputKey::Enter, egui::Modifiers::NONE),
+        (InputKey::Z, egui::Modifiers::CTRL),
+    ] {
+        canvas_input(&ctx, &mut app, vec![press(key, mods)]);
+        assert!(app.comparing && !app.busy());
+    }
+    canvas_input(&ctx, &mut app, vec![chrome_pointer(eye, false)]);
+    assert!(!app.comparing && !app.busy());
+    assert!(app.pixel.confirm(size).unwrap().is_some());
+    assert_eq!(
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .history
+            .stats(),
+        history
+    );
+}
+
+#[test]
+fn overflow_background_choices_are_explicit_and_canvas_menu_is_scrollable() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    for background in [
+        Background::Black,
+        Background::White,
+        Background::Checkerboard,
+    ] {
+        click_tool(&ctx, &mut app, Key::More);
+        click_menu_label(&ctx, &mut app, Key::Background);
+        click_menu_label(&ctx, &mut app, background.label());
+        assert_eq!(app.canvas.background, background);
+        assert!(!egui::Popup::is_any_open(&ctx));
+    }
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320., 240.));
+    for _ in 0..3 {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.show(ui),
+        );
+        out.textures_delta.clear();
+    }
+    right_click(&ctx, &mut app, screen.center());
+    canvas_input(&ctx, &mut app, vec![]);
+    let rect = ctx
+        .read_response(egui::Id::unique("canvas-menu"))
+        .unwrap()
+        .rect;
+    assert!(screen.contains_rect(rect), "{rect:?}");
+    for _ in 0..12 {
+        canvas_input(
+            &ctx,
+            &mut app,
+            vec![egui::Event::PointerMoved(rect.center()), wheel_event()],
+        );
+    }
+    for _ in 0..20 {
+        canvas_input(&ctx, &mut app, vec![]);
+    }
+    click_menu_label(&ctx, &mut app, Key::Inspector);
+    assert!(app.inspector.open);
 }

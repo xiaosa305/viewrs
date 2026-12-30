@@ -1,4 +1,9 @@
 use super::{Key, PendingAction, Viewrs, egui, gallery::Action, stars::Change, text};
+use crate::ui::{
+    icons::Icon,
+    theme::{EDGE_MARGIN, GlassTheme, ICON_BUTTON_SIZE, PILL_HEIGHT},
+    widgets::glass_island,
+};
 use std::path::{Path, PathBuf};
 use viewrs_core::DirectoryIndex;
 
@@ -8,6 +13,35 @@ fn select_displayed(directory: &mut DirectoryIndex, path: &Path) -> bool {
     }
     directory.clear_selection();
     false
+}
+
+pub(super) fn view_rect(screen: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_size(
+        screen.left_top() + egui::Vec2::splat(EDGE_MARGIN),
+        egui::vec2(PILL_HEIGHT + 3. * ICON_BUTTON_SIZE, PILL_HEIGHT),
+    )
+}
+
+pub(super) fn view_island(ui: &egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
+    super::islands::surface(
+        ui,
+        "view-island",
+        view_rect(ui.ctx().content_rect()),
+        1.,
+        glass_island(&GlassTheme::from_ui(ui)),
+        |ui| {
+            ui.horizontal(contents);
+        },
+    );
+}
+
+pub(super) fn view_frame(ui: &egui::Ui) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(GlassTheme::from_ui(ui).canvas)
+        .inner_margin(egui::Margin {
+            top: (EDGE_MARGIN + PILL_HEIGHT + 8.) as i8,
+            ..egui::Margin::same(6)
+        })
 }
 
 impl Viewrs {
@@ -44,7 +78,7 @@ impl Viewrs {
         ctx.request_repaint();
     }
 
-    fn enter_gallery(&mut self, ctx: &egui::Context) {
+    pub(super) fn enter_gallery(&mut self, ctx: &egui::Context) {
         if !self.editable() || self.color.open || !self.commit_text(ctx) {
             return;
         }
@@ -69,7 +103,7 @@ impl Viewrs {
         }
     }
 
-    fn change_star(&mut self, ctx: &egui::Context, path: PathBuf) {
+    pub(super) fn change_star(&mut self, ctx: &egui::Context, path: PathBuf) {
         if !self.stars.ready() || self.viewer.loading() || self.busy() {
             return;
         }
@@ -90,7 +124,7 @@ impl Viewrs {
         }
     }
 
-    fn toggle_filter(&mut self, ctx: &egui::Context) {
+    pub(super) fn toggle_filter(&mut self, ctx: &egui::Context) {
         if self.viewer.loading() || self.busy() || !self.commit_text(ctx) {
             return;
         }
@@ -168,108 +202,79 @@ impl Viewrs {
             && !self.busy()
             && !self.color.open
             && self.viewer.directory().is_some();
-        if ui
-            .add_enabled(
-                ready,
-                egui::Button::new(text(self.language(), Key::StarsOnly))
-                    .selected(self.star_filter()),
-            )
+        if self
+            .tool_button(ui, Icon::Filter, Key::StarsOnly, self.star_filter(), ready)
             .clicked()
         {
             self.toggle_filter(ui.ctx());
         }
-        if let Some(error) = self.stars.error {
-            ui.colored_label(ui.visuals().error_fg_color, text(self.language(), error));
-        }
-    }
-
-    pub(super) fn gallery_controls(&mut self, ui: &mut egui::Ui) {
-        let language = self.language();
-        let ready = self.editable() && !self.color.open && !self.comparing;
-        if ui
-            .add_enabled(
-                ready && self.viewer.directory().is_some(),
-                egui::Button::new(text(language, Key::Gallery)),
-            )
-            .clicked()
-        {
-            self.enter_gallery(ui.ctx());
-        }
-        if let Some(image) = &self.viewer.current_image {
-            let starred = self.stars.data.is_starred(&image.path);
-            if ui
-                .add_enabled(
-                    ready && self.stars.ready(),
-                    egui::Button::new(text(
-                        language,
-                        if starred { Key::Unstar } else { Key::Star },
-                    ))
-                    .selected(starred),
-                )
-                .clicked()
-            {
-                self.change_star(ui.ctx(), image.path.clone());
-            }
-        }
-        self.filter_control(ui);
-        self.file_menu(ui, None);
     }
 
     pub(super) fn show_gallery(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let lang = self.language();
         let label = |key| text(lang, key);
-        egui::Panel::top("gallery-controls").show(ui, |ui| {
-            Self::tool_row(ui, "gallery-tools", |ui| {
-                if ui.button(label(Key::Viewer)).clicked() {
-                    self.leave_gallery(&ctx);
-                }
+        view_island(ui, |ui| {
+            if self
+                .tool_button(ui, Icon::Back, Key::Viewer, false, true)
+                .clicked()
+            {
+                self.leave_gallery(&ctx);
+                return;
+            }
+            self.filter_control(ui);
+            if self
+                .tool_button(ui, Icon::Fullscreen, Key::Fullscreen, self.fullscreen, true)
+                .clicked()
+            {
+                self.toggle_fullscreen(&ctx);
+            }
+            let more = self.tool_button(ui, Icon::More, Key::More, false, true);
+            egui::Popup::menu(&more).show(|ui| {
                 self.batch_button(ui);
-                self.filter_control(ui);
                 self.file_menu(ui, self.gallery.selected);
                 self.gallery.size_control(ui, lang);
-                if ui.button(label(Key::Fullscreen)).clicked() {
-                    self.toggle_fullscreen(&ctx);
-                }
             });
         });
         if !self.showing_gallery() {
             return;
         }
         let mut action = None;
-        egui::CentralPanel::default().show(ui, |ui| {
-            if let Some(error) = self.viewer.error {
-                ui.colored_label(ui.visuals().error_fg_color, label(error));
-            } else if let Some((message, _)) = self.notice {
-                ui.label(label(message));
-            }
-            if self.viewer.loading() || self.busy() {
-                ui.disable();
-            }
-            if let Some(dir) = self.viewer.directory().filter(|dir| !dir.is_empty()) {
-                action = self.gallery.show(
-                    ui,
-                    &mut self.filmstrip,
-                    dir,
-                    self.viewer.directory_gen,
-                    (&self.stars.data, self.stars.ready()),
-                    lang,
-                );
-            } else {
-                self.gallery.clear(&mut self.filmstrip);
-                ui.vertical_centered(|ui| {
-                    ui.add_space(ui.available_height() * 0.35);
-                    ui.heading(label(if self.star_filter() {
-                        Key::NoStars
-                    } else {
-                        Key::NoImages
-                    }));
-                    if self.star_filter() && ui.button(label(Key::ClearStarsFilter)).clicked() {
-                        self.clear_filter(&ctx);
-                    }
-                });
-            }
-        });
+        egui::CentralPanel::default()
+            .frame(view_frame(ui))
+            .show(ui, |ui| {
+                if let Some(error) = self.viewer.error.or(self.stars.error) {
+                    ui.colored_label(ui.visuals().error_fg_color, label(error));
+                } else if let Some((message, _)) = self.notice {
+                    ui.label(label(message));
+                }
+                if self.viewer.loading() || self.busy() {
+                    ui.disable();
+                }
+                if let Some(dir) = self.viewer.directory().filter(|dir| !dir.is_empty()) {
+                    action = self.gallery.show(
+                        ui,
+                        &mut self.filmstrip,
+                        dir,
+                        self.viewer.directory_gen,
+                        (&self.stars.data, self.stars.ready()),
+                        lang,
+                    );
+                } else {
+                    self.gallery.clear(&mut self.filmstrip);
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(ui.available_height() * 0.35);
+                        ui.heading(label(if self.star_filter() {
+                            Key::NoStars
+                        } else {
+                            Key::NoImages
+                        }));
+                        if self.star_filter() && ui.button(label(Key::ClearStarsFilter)).clicked() {
+                            self.clear_filter(&ctx);
+                        }
+                    });
+                }
+            });
         match action {
             Some(Action::File(index, operation)) => self.begin_file(&ctx, Some(index), operation),
             Some(Action::Open(index)) => self.open_card(&ctx, index),
@@ -304,6 +309,65 @@ mod tests {
         while !app.stars.ready() {
             frame(ctx, app, None, false);
             assert!(Instant::now() < end);
+        }
+    }
+
+    #[test]
+    fn gallery_and_compare_keep_navigation_left_of_drag_space_at_minimum_size() {
+        use crate::ui::{chrome, theme::ISLAND_GAP};
+        let ctx = egui::Context::default();
+        let album = Album::new();
+        let mut app = loaded_app(&ctx, &album);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320., 240.));
+        let render = |app: &mut Viewrs, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.show(ui),
+            );
+            output.textures_delta.clear();
+        };
+        for (back, last) in [
+            (Key::Viewer, Key::More),
+            (Key::ExitCompare, Key::Fullscreen),
+        ] {
+            if back == Key::Viewer {
+                app.enter_gallery(&ctx);
+            } else {
+                app.enter_compare(&ctx);
+            }
+            render(&mut app, vec![]);
+            render(&mut app, vec![]);
+            let button = |key| {
+                let name = text(app.language(), key);
+                let id = ctx
+                    .data(|d| d.get_temp::<egui::Id>(egui::Id::unique(("icon-button", name))))
+                    .unwrap();
+                ctx.read_response(id).unwrap().interact_rect
+            };
+            let left = button(back);
+            let right = button(last);
+            assert!(screen.contains_rect(left.union(right)));
+            assert!(left.right() < right.left());
+            assert!(
+                right.right() + ISLAND_GAP + ICON_BUTTON_SIZE
+                    <= chrome::controls_rect(screen).left()
+            );
+            let pos = left.center();
+            let click = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            render(
+                &mut app,
+                vec![egui::Event::PointerMoved(pos), click(true), click(false)],
+            );
+            assert!(!app.showing_gallery() && app.compare.is_none());
         }
     }
 
