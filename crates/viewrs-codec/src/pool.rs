@@ -232,14 +232,18 @@ impl DecodePool {
             shared.post_error(kind, request_id, path, DecodeError::PoolShutDown);
             notify = true;
         } else {
-            let options = state.options;
-            state.pending.push_back(Job {
-                options,
+            let job = Job {
+                options: state.options,
                 kind,
                 request_id,
                 path,
                 cancel,
-            });
+            };
+            if current {
+                state.pending.push_front(job);
+            } else {
+                state.pending.push_back(job);
+            }
             shared.work.notify_one();
         }
         drop(state);
@@ -294,6 +298,14 @@ impl DecodePool {
     /// 仅影响后续提交的任务。已提交的任务仍按原选项解码和缓存。
     pub fn set_decode_options(&self, options: DecodeOptions) {
         lock(&self.shared.state).options = options;
+    }
+
+    /// 只读内存提示，锁忙时视为未命中。实际请求仍由工作线程核对文件戳。
+    pub fn has_cached_media(&self, path: &Path) -> bool {
+        self.shared
+            .state
+            .try_lock()
+            .is_ok_and(|state| !state.stopped && state.cache.has_media(path, state.options))
     }
 
     pub fn cache_stats(&self) -> CacheStats {

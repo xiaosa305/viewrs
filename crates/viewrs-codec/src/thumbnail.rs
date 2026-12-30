@@ -277,6 +277,16 @@ impl ThumbnailPool {
         lock(&self.shared.state).options = options;
     }
 
+    /// 仅供切图过渡。锁忙时立即返回 None，不检查磁盘上的文件是否已变化。
+    pub fn peek_cached(&self, path: &Path, max_edge: u32) -> Option<Arc<RgbaBuffer>> {
+        let key = thumbnail_key(path, max_edge);
+        let state = self.shared.state.try_lock().ok()?;
+        if state.stopped {
+            return None;
+        }
+        state.cache.peek_thumbnail(&key, state.options)
+    }
+
     pub fn cache_stats(&self) -> CacheStats {
         lock(&self.shared.state).cache.stats()
     }
@@ -310,6 +320,11 @@ impl Drop for ThumbnailPool {
     }
 }
 
+// The extra component is an in-memory cache key only, never a filesystem path.
+fn thumbnail_key(path: &Path, max_edge: u32) -> PathBuf {
+    path.join(max_edge.to_string())
+}
+
 fn stamp(path: &Path) -> Option<FileStamp> {
     FileStamp::from_metadata(&fs::metadata(path).ok()?)
 }
@@ -330,8 +345,7 @@ impl Shared {
 
     fn run(&self, on_event: Option<Arc<dyn Fn() + Send + Sync>>) {
         while let Some(job) = self.next() {
-            // The extra component is an in-memory cache key only, never a filesystem path.
-            let key = job.path.join(job.max_edge.to_string());
+            let key = thumbnail_key(&job.path, job.max_edge);
             let mut from_cache = false;
             let mut verified = None;
             let result = check_cancelled(&job.cancel).and_then(|_| {

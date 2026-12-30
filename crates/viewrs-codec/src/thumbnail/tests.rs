@@ -191,6 +191,48 @@ fn worker_isolates_bad_missing_and_oversized_jobs() {
 }
 
 #[test]
+fn preview_survives_file_removal_and_does_not_promote_or_cross_cache_keys() {
+    let file = Sample::new("pbm", b"P1\n2 1\n0 0\n");
+    let path = file.0.clone();
+    let other = Sample::new("pbm", b"P1\n1 1\n1\n");
+    let (release, resume) = std::sync::mpsc::channel();
+    let resume = Mutex::new(resume);
+    let pool = ThumbnailPool::new_with_on_event(
+        ThumbnailPoolConfig {
+            cache_max_bytes: 12,
+            ..Default::default()
+        },
+        Some(Arc::new(move || {
+            let _ = lock(&resume).recv_timeout(Duration::from_secs(5));
+        })),
+    )
+    .unwrap();
+    pool.submit(path.clone(), 1, CancelToken::new()).unwrap();
+    let first = pool.recv().unwrap().result.unwrap();
+    // Pause after publishing the second result to rule out incidental lock contention.
+    release.send(()).unwrap();
+    pool.submit(path.clone(), 2, CancelToken::new()).unwrap();
+    let second = pool.recv().unwrap().result.unwrap();
+    drop(file);
+    assert!(Arc::ptr_eq(&first, &pool.peek_cached(&path, 1).unwrap()));
+    assert!(pool.peek_cached(&path, 3).is_none());
+    assert!(pool.peek_cached(&other.0, 1).is_none());
+    pool.set_decode_options(DecodeOptions { icc_enabled: false });
+    assert!(pool.peek_cached(&path, 1).is_none());
+    pool.set_decode_options(DecodeOptions::default());
+    let busy = lock(&pool.shared.state);
+    assert!(pool.peek_cached(&path, 1).is_none());
+    drop(busy);
+    release.send(()).unwrap();
+
+    pool.submit(other.0.clone(), 1, CancelToken::new()).unwrap();
+    pool.recv().unwrap().result.unwrap();
+    assert!(pool.peek_cached(&path, 1).is_none());
+    assert!(Arc::ptr_eq(&second, &pool.peek_cached(&path, 2).unwrap()));
+    release.send(()).unwrap();
+}
+
+#[test]
 fn independent_lru_keys_include_edge_and_stamp() {
     let pool = ThumbnailPool::new(ThumbnailPoolConfig {
         cache_max_bytes: 12,

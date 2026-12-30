@@ -127,6 +127,26 @@ impl ImageCache {
         Some(media)
     }
 
+    fn peek(&self, key: &Path, options: DecodeOptions) -> Option<&Cached> {
+        let index = *self.indices[usize::from(options.icc_enabled)].get(key)?;
+        Some(&self.entries[index].image)
+    }
+
+    pub(crate) fn has_media(&self, path: &Path, options: DecodeOptions) -> bool {
+        matches!(self.peek(path, options), Some(Cached::Media(_)))
+    }
+
+    pub(crate) fn peek_thumbnail(
+        &self,
+        key: &Path,
+        options: DecodeOptions,
+    ) -> Option<Arc<RgbaBuffer>> {
+        match self.peek(key, options)? {
+            Cached::Thumbnail(image) => Some(image.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn get_thumbnail(
         &mut self,
         key: &Path,

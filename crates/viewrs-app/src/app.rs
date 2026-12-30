@@ -31,7 +31,10 @@ mod viewer;
 mod worker;
 mod workspace;
 
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use eframe::egui::{self, Color32, Key as InputKey, ViewportCommand, WindowLevel};
 use viewrs_core::{AppConfig, Language};
@@ -78,6 +81,7 @@ pub struct Viewrs {
     fullscreen: bool,
     on_top: bool,
     last_title: String,
+    held_navigation: Option<(InputKey, Duration)>,
     pending: Option<PendingAction>,
     close_after_text: bool,
     export: Option<export::ExportDialog>,
@@ -95,6 +99,7 @@ impl Viewrs {
         max_dimension: u32,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let mut app = Self {
+            held_navigation: None,
             last_title: text(
                 if has_chinese {
                     config.language
@@ -298,6 +303,28 @@ impl Viewrs {
 
     fn sync_title(&mut self, ctx: &egui::Context) {
         let mut title = self.viewer.title(text(self.language(), Key::Title));
+        if self.viewer.current_image.is_none()
+            && self.viewer.transition.is_some()
+            && let Some(tab) = self
+                .viewer
+                .tabs
+                .entries()
+                .iter()
+                .find(|e| Some(e.id) == self.viewer.tabs.active())
+        {
+            let name = tab.path.file_name().unwrap_or_default().to_string_lossy();
+            if let Some(dir) = self
+                .workspace
+                .parked
+                .get(&tab.id)
+                .and_then(|p| p.directory.as_ref())
+                && let Some(index) = dir.position_one_based()
+            {
+                title = format!("{name} ({index}/{}) - {title}", dir.len());
+            } else {
+                title = format!("{name} - {title}");
+            }
+        }
         if self.dirty() {
             title.insert(0, '*');
         }
@@ -320,6 +347,36 @@ impl Viewrs {
             WindowLevel::Normal
         };
         ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
+    }
+
+    fn keyboard_navigation(&mut self, ctx: &egui::Context, key: InputKey, repeat: bool) {
+        const STEP: Duration = Duration::from_millis(80);
+        let now = viewer::frame_time(ctx);
+        let mut next = now + STEP;
+        let paging = !matches!(key, InputKey::Home | InputKey::End);
+        if repeat {
+            let Some((held, deadline)) = self.held_navigation else {
+                return;
+            };
+            if held != key {
+                return;
+            }
+            if paging {
+                self.viewer.extend_quiet_window(now);
+                if now < deadline {
+                    return;
+                }
+                // Preserve the cadence across frame rounding, without catching up a long OS delay.
+                if now < deadline + STEP {
+                    next = deadline + STEP;
+                }
+            }
+        }
+        self.held_navigation = Some((key, next));
+        self.request(ctx, PendingAction::Keyboard(key, paging && repeat));
+        if self.pending.is_some() || self.color.modal() {
+            self.held_navigation = None;
+        }
     }
 
     fn key(
@@ -380,20 +437,22 @@ impl Viewrs {
                 Fullscreen, Last, Next, Previous, Redo, SaveAs, Undo, ZoomIn, ZoomOut,
             };
             match binding {
-                Previous => self.request(
+                Previous => self.keyboard_navigation(
                     ctx,
-                    PendingAction::Navigate(if key == PageUp { PageUp } else { ArrowLeft }),
+                    if key == PageUp { PageUp } else { ArrowLeft },
+                    repeat,
                 ),
-                Next => self.request(
+                Next => self.keyboard_navigation(
                     ctx,
-                    PendingAction::Navigate(if key == PageDown {
+                    if key == PageDown {
                         PageDown
                     } else {
                         ArrowRight
-                    }),
+                    },
+                    repeat,
                 ),
-                First => self.request(ctx, PendingAction::Navigate(Home)),
-                Last => self.request(ctx, PendingAction::Navigate(End)),
+                First => self.keyboard_navigation(ctx, Home, repeat),
+                Last => self.keyboard_navigation(ctx, End, repeat),
                 ZoomIn => *action = Some(Action::Zoom(1.2)),
                 ZoomOut => *action = Some(Action::Zoom(1. / 1.2)),
                 Fit => *action = Some(Action::Fit),
@@ -678,16 +737,34 @@ impl Viewrs {
         };
         let message = if self.comparing {
             Some(Key::Comparing)
-        } else if self.busy() || self.snapshot_action.is_some() {
+        } else if (self.busy() || self.snapshot_action.is_some())
+            && self.viewer.transition.is_none()
+        {
             Some(Key::Busy)
-        } else if self.viewer.loading() {
+        } else if self.viewer.loading()
+            && self.viewer.current_image.is_none()
+            && self.viewer.transition.is_none()
+        {
             Some(Key::Loading)
         } else {
             self.viewer
                 .error
                 .or_else(|| self.notice.map(|(key, _)| key))
         };
-        if self.viewer.current_image.is_none() {
+        if let Some(delay) = self.viewer.indicator_delay(Instant::now()) {
+            if delay.is_zero() {
+                let center = canvas.right_bottom() - egui::vec2(20., 20.);
+                let angle = ui.input(|i| i.time * 5.) as f32;
+                let arc = (0..=24)
+                    .map(|i| center + egui::Vec2::angled(angle + i as f32 * 0.2) * 8.)
+                    .collect();
+                painter.add(egui::Shape::line(arc, egui::Stroke::new(1.5, foreground)));
+                ui.ctx().request_repaint();
+            } else {
+                ui.ctx().request_repaint_after(delay);
+            }
+        }
+        if self.viewer.current_image.is_none() && self.viewer.transition.is_none() {
             let center = canvas.center();
             painter.text(
                 center - egui::vec2(0.0, 18.0),
@@ -815,7 +892,13 @@ impl Viewrs {
         }
         let mut action = None;
         let popup = egui::Popup::is_any_open(&ctx);
-        let shortcuts = self.batch.is_none()
+        let focused =
+            ctx.input(|i| i.focused && !i.events.contains(&egui::Event::WindowFocused(false)));
+        if !focused {
+            self.held_navigation = None;
+        }
+        let shortcuts = focused
+            && self.batch.is_none()
             && !self.file_blocked()
             && !self.workspace.picking()
             && !self.workspace.restoring()
@@ -962,12 +1045,19 @@ impl Viewrs {
                     ui.disable();
                 }
                 let percent = self.canvas.percent();
+                let preview = self.viewer.transition.is_some();
                 let (response, navigate) = self.canvas.paint(
                     ui,
                     self.viewer
-                        .current_image
+                        .transition
                         .as_ref()
-                        .map(|image| &image.session),
+                        .map(canvas::Frame::Preview)
+                        .or_else(|| {
+                            self.viewer
+                                .current_image
+                                .as_ref()
+                                .map(|image| canvas::Frame::Document(&image.session))
+                        }),
                     action,
                     !self.pixel.active() && !self.annotating && !self.inspector.picking,
                     self.comparing,
@@ -979,6 +1069,7 @@ impl Viewrs {
                 let canvas = response.rect;
                 self.canvas_rect = canvas;
                 if self.inspector.picking
+                    && !preview
                     && !self.comparing
                     && self.editable()
                     && ui.is_enabled()
@@ -994,12 +1085,13 @@ impl Viewrs {
                         language,
                     );
                 }
-                if self.comparing {
+                if self.comparing || preview {
                     self.annotation.cancel_drag();
                 } else {
                     self.annotation_canvas(ui, canvas);
                 }
                 if !self.comparing
+                    && !preview
                     && self.pixel.active()
                     && self.editable()
                     && ui.is_enabled()
