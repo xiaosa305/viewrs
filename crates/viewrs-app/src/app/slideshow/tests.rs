@@ -55,7 +55,7 @@ fn delayed_frame_advances_once_and_last_slide_stops_after_decode() {
 }
 
 #[test]
-fn entering_pixel_editor_pauses_before_picking_a_tool() {
+fn entering_pixel_editor_selects_crop_and_pauses_playback() {
     use crate::app::tests::{click_tool, frame};
     let ctx = egui::Context::default();
     let album = Album::new();
@@ -63,7 +63,7 @@ fn entering_pixel_editor_pauses_before_picking_a_tool() {
     frame(&ctx, &mut app, None, false);
     click_tool(&ctx, &mut app, Key::Slideshow);
     click_tool(&ctx, &mut app, Key::EditTools);
-    assert!(app.editing_pixels && !app.pixel.active());
+    assert!(app.editing_pixels && app.pixel.active() && app.pixel.card_title() == Key::Crop);
     app.tick_slideshow(&ctx, seconds(20));
     assert!(app.slideshow.state.as_ref().unwrap().is_paused());
     assert!(!app.viewer.loading());

@@ -117,6 +117,8 @@ impl Viewrs {
         self.cancel_color();
         self.reset_annotation();
         self.pixel = Default::default();
+        self.after_pixels = None;
+        self.parameter_open = false;
         self.canvas.view = None;
         self.comparing = false;
     }

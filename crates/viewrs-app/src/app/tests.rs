@@ -880,12 +880,72 @@ fn tool_position(ctx: &egui::Context, app: &mut Viewrs, key: Key) -> egui::Pos2 
     {
         click_tool(ctx, app, Key::More);
     }
+    let label = text(app.language(), key);
     canvas_input(ctx, app, vec![]);
     let output = canvas_input(ctx, app, vec![]);
-    if key == Key::Browse {
+    if app.in_editor()
+        && let Some(id) =
+            ctx.data(|data| data.get_temp::<egui::Id>(egui::Id::unique(("icon-button", label))))
+        && let Some(rail) = ctx.read_response(egui::Id::unique("edit-rail"))
+    {
+        for _ in 0..42 {
+            let Some(response) = ctx.read_response(id) else {
+                break;
+            };
+            if response.layer_id != rail.layer_id
+                || response.interact_rect.contains(response.rect.center())
+            {
+                break;
+            }
+            let mut event = wheel_event();
+            if let egui::Event::MouseWheel {
+                unit,
+                delta,
+                source,
+                ..
+            } = &mut event
+            {
+                *source = egui::MouseWheelSource::Trackpad;
+                *unit = egui::MouseWheelUnit::Point;
+                delta.y = if response.rect.center().y > rail.rect.center().y {
+                    -28.
+                } else {
+                    28.
+                };
+            }
+            canvas_input(
+                ctx,
+                app,
+                vec![egui::Event::PointerMoved(rail.rect.center()), event],
+            );
+            canvas_input(ctx, app, vec![]);
+            canvas_input(ctx, app, vec![]);
+        }
+    }
+    if matches!(
+        key,
+        Key::Crop
+            | Key::Rectangle
+            | Key::RoundedRect
+            | Key::Line
+            | Key::Ellipse
+            | Key::Arrow
+            | Key::Callout
+            | Key::Freehand
+            | Key::Highlighter
+            | Key::TextBox
+            | Key::Select
+            | Key::EditTools
+            | Key::AnnotationTools
+            | Key::ColorTools
+            | Key::Picker
+            | Key::Reset
+            | Key::FinishEdit
+            | Key::Mosaic
+            | Key::Blur
+    ) {
         return icon_center(ctx, app, key);
     }
-    let label = text(app.language(), key);
     if let Some(pos) = output
         .shapes
         .iter()
@@ -1051,6 +1111,12 @@ pub(super) fn annotation_app(ctx: &egui::Context, album: &Album) -> Viewrs {
 
 fn start_text(ctx: &egui::Context, app: &mut Viewrs) {
     click_tool(ctx, app, Key::TextBox);
+    assert_eq!(
+        app.annotation.card_title(),
+        Key::TextBox,
+        "{:?}",
+        app.islands
+    );
     let center = app.canvas_rect.center();
     draw_gesture(
         ctx,
@@ -1086,7 +1152,7 @@ fn chrome_fullscreen_close_consumes_inline_input_and_preserves_failed_drafts() {
             work.history.mark_saved();
         }
         let pos = icon_center(&ctx, &app, Key::Close);
-        assert!(app.canvas_rect.contains(pos));
+        assert!(app.fullscreen && chrome::controls_rect(ctx.content_rect()).contains(pos));
         let out = canvas_input(
             &ctx,
             &mut app,
@@ -1365,7 +1431,7 @@ fn document_and_viewer_controls_fit_default_window_in_both_languages() {
         for key in [Key::Compare, Key::Undo, Key::Redo] {
             assert!(screen.contains(icon_center(&ctx, &app, key)), "{key:?}");
         }
-        click_tool(&ctx, &mut app, Key::Browse);
+        click_tool(&ctx, &mut app, Key::FinishEdit);
         click_tool(&ctx, &mut app, Key::More);
         for key in [Key::OnTop, Key::SwitchLanguage] {
             assert!(
@@ -2306,7 +2372,12 @@ fn compact_hidpi_panels_leave_a_canvas_and_inspector_wheel_does_not_zoom() {
             let texture = app.session().unwrap().texture.id();
             assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Mesh(mesh) if mesh.texture_id==texture && canvas.contains_rect(s.clip_rect))));
             let scale = app.canvas.percent();
-            let pos = egui::pos2(canvas.right() + 20., canvas.center().y);
+            let pos = ctx
+                .read_response(egui::Id::unique("parameter-card"))
+                .unwrap()
+                .rect
+                .center();
+            assert!(canvas.contains(pos));
             render(
                 &mut app,
                 vec![egui::Event::PointerMoved(pos), wheel_event()],
@@ -2933,7 +3004,14 @@ fn floating_controls_hide_together_and_wake_without_changing_canvas() {
             |ui| app.show(ui),
         );
         out.textures_delta.clear();
-        assert_eq!(app.canvas_rect, screen);
+        assert_eq!(
+            app.canvas_rect,
+            if app.in_editor() {
+                editor::safe_canvas(screen)
+            } else {
+                screen
+            }
+        );
     };
     let moved = egui::Event::PointerMoved;
     render(&mut app, 0., vec![moved(screen.center())]);
@@ -3046,4 +3124,258 @@ fn failed_tab_keeps_switch_close_and_add_accessible() {
     settle_workspace(&ctx, &mut app);
     assert_eq!(app.viewer.tabs.active(), healthy);
     assert!(app.session().is_some());
+}
+
+#[test]
+fn editor_reset_keeps_inline_draft_until_confirm_and_never_discards_history() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    start_text(&ctx, &mut app);
+    let before = app
+        .session()
+        .unwrap()
+        .working
+        .as_ref()
+        .unwrap()
+        .history
+        .stats();
+    click_tool(&ctx, &mut app, Key::Reset);
+    assert!(app.annotation.editing());
+    assert_eq!(
+        before,
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .history
+            .stats()
+    );
+    let pos = icon_center(&ctx, &app, Key::FinishEdit);
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::Text("Final".into()),
+            egui::Event::PointerMoved(pos),
+            chrome_pointer(pos, true),
+            chrome_pointer(pos, false),
+        ],
+    );
+    assert!(!app.in_editor() && app.dirty());
+    let doc = app.session().unwrap().annotations().unwrap();
+    assert!(
+        matches!(&doc.annotations()[0].kind,AnnotationKind::TextBox{text,..} if text=="Bt+01Final")
+    );
+}
+
+#[test]
+fn editor_crop_reset_failure_and_confirmation_preserve_selection_and_saved_file() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    let path = album.0.join("1.pbm");
+    let original = fs::read(&path).unwrap();
+    click_tool(&ctx, &mut app, Key::EditTools);
+    assert!(app.editing_pixels && app.pixel.active() && app.pixel.card_open());
+    click_tool(&ctx, &mut app, Key::HidePanel);
+    assert!(!app.pixel.card_open());
+    let size = app.session().unwrap().size;
+    let center = app.canvas_rect.center();
+    let select = |app: &mut Viewrs| {
+        draw_gesture(
+            &ctx,
+            app,
+            center - egui::vec2(62., 33.),
+            center + egui::vec2(62., 33.),
+        )
+    };
+    select(&mut app);
+    assert!(app.pixel.confirm(size).unwrap().is_some());
+    let before = app
+        .session()
+        .unwrap()
+        .working
+        .as_ref()
+        .unwrap()
+        .history
+        .stats();
+    click_tool(&ctx, &mut app, Key::Reset);
+    assert!(app.pixel.confirm(size).unwrap().is_none());
+    assert_eq!(
+        before,
+        app.session()
+            .unwrap()
+            .working
+            .as_ref()
+            .unwrap()
+            .history
+            .stats()
+    );
+    select(&mut app);
+    let work = app
+        .viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .working
+        .as_mut()
+        .unwrap();
+    work.history
+        .set_limits(viewrs_core::HistoryLimits::new(16, None));
+    click_tool(&ctx, &mut app, Key::FinishEdit);
+    settle_job(&ctx, &mut app);
+    assert_eq!(app.viewer.error, Some(Key::EditBudgetExceeded));
+    assert!(app.editing_pixels && app.pixel.confirm(size).unwrap().is_some());
+    let work = app
+        .viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .working
+        .as_mut()
+        .unwrap();
+    work.history.set_limits(Default::default());
+    click_tool(&ctx, &mut app, Key::FinishEdit);
+    settle_job(&ctx, &mut app);
+    assert!(!app.in_editor() && app.dirty());
+    assert_ne!(app.session().unwrap().size, size);
+    assert_eq!(fs::read(&path).unwrap(), original);
+}
+
+#[test]
+fn editor_rail_modes_cards_and_reset_leave_no_canvas_drift() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    frame(&ctx, &mut app, Some(InputKey::Plus), false);
+    let before = app.canvas.view.as_ref().unwrap().transform;
+    for _ in 0..2 {
+        click_tool(&ctx, &mut app, Key::EditTools);
+        frame(&ctx, &mut app, None, false);
+        let rail = ctx
+            .read_response(egui::Id::unique("edit-rail"))
+            .unwrap()
+            .rect;
+        assert_eq!(rail.width(), 52.);
+        assert_eq!(rail.right(), ctx.content_rect().right() - 14.);
+        assert_eq!(rail.center().y, ctx.content_rect().center().y);
+        assert!(!rail.intersects(app.canvas_rect));
+        assert!(rail.contains(icon_center(&ctx, &app, Key::FinishEdit)));
+        click_tool(&ctx, &mut app, Key::Crop);
+        assert!(!app.pixel.card_open() && app.pixel.active());
+        click_tool(&ctx, &mut app, Key::Inspector);
+        assert!(app.inspector.open);
+        click_tool(&ctx, &mut app, Key::Mosaic);
+        assert!(!app.inspector.open);
+        assert!(app.pixel.card_open() && app.pixel.card_title() == Key::Mosaic);
+        click_tool(&ctx, &mut app, Key::AnnotationTools);
+        settle_job(&ctx, &mut app);
+        assert!(app.annotating);
+        click_tool(&ctx, &mut app, Key::ColorTools);
+        assert!(app.color.open && app.parameter_open);
+        click_tool(&ctx, &mut app, Key::Cool);
+        assert!(app.color.adjustment.changed());
+        click_tool(&ctx, &mut app, Key::Reset);
+        assert!(!app.color.adjustment.changed() && app.canvas.color_preview.is_none());
+        click_tool(&ctx, &mut app, Key::Picker);
+        assert!(app.inspector.picking && app.parameter_open);
+        click_tool(&ctx, &mut app, Key::HidePanel);
+        assert!(app.inspector.picking && !app.parameter_open);
+        click_tool(&ctx, &mut app, Key::Picker);
+        assert!(app.inspector.picking && app.parameter_open);
+        click_tool(&ctx, &mut app, Key::FinishEdit);
+        frame(&ctx, &mut app, None, false);
+        assert_eq!(app.canvas_rect, ctx.content_rect());
+        assert_eq!(app.canvas.view.as_ref().unwrap().transform, before);
+        assert!(!app.dirty());
+    }
+}
+
+#[test]
+fn editor_short_rail_scrolls_to_bottom_and_back_without_zoom_or_navigation() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = loaded_app(&ctx, &album);
+    click_tool(&ctx, &mut app, Key::EditTools);
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(320., 240.));
+    for _ in 0..3 {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| app.show(ui),
+        );
+        out.textures_delta.clear();
+    }
+    assert!(!app.pixel.card_open());
+    let zoom = app.canvas.percent();
+    let page = app.viewer.displayed_position();
+    for key in [Key::Fit, Key::Actual, Key::ZoomIn, Key::ZoomOut] {
+        assert!(screen.contains(icon_center(&ctx, &app, key)));
+    }
+    let rail = ctx
+        .read_response(egui::Id::unique("edit-rail"))
+        .unwrap()
+        .rect;
+    for key in [Key::FinishEdit, Key::EditTools] {
+        assert!(rail.contains(tool_position(&ctx, &mut app, key)));
+    }
+    assert_eq!(zoom, app.canvas.percent());
+    assert_eq!(page, app.viewer.displayed_position());
+    click_tool(&ctx, &mut app, Key::FinishEdit);
+    assert!(!app.in_editor());
+}
+
+#[test]
+fn editor_confirm_failed_inline_commit_preserves_the_same_frame_input() {
+    let ctx = egui::Context::default();
+    let album = Album::new();
+    let mut app = annotation_app(&ctx, &album);
+    start_text(&ctx, &mut app);
+    let pos = icon_center(&ctx, &app, Key::FinishEdit);
+    let work = app
+        .viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .working
+        .as_mut()
+        .unwrap();
+    work.history
+        .set_limits(viewrs_core::HistoryLimits::new(16, None));
+    let extra = "finishing".repeat(12);
+    canvas_input(
+        &ctx,
+        &mut app,
+        vec![
+            egui::Event::Text(extra.clone()),
+            egui::Event::PointerMoved(pos),
+            chrome_pointer(pos, true),
+            chrome_pointer(pos, false),
+        ],
+    );
+    assert!(app.annotation.editing() && app.annotating);
+    assert_eq!(app.viewer.error, Some(Key::EditBudgetExceeded));
+    let work = app
+        .viewer
+        .current_image
+        .as_mut()
+        .unwrap()
+        .session
+        .working
+        .as_mut()
+        .unwrap();
+    work.history.set_limits(Default::default());
+    click_tool(&ctx, &mut app, Key::FinishEdit);
+    assert!(!app.in_editor());
+    let doc = app.session().unwrap().annotations().unwrap();
+    assert!(
+        matches!(&doc.annotations()[0].kind,AnnotationKind::TextBox{text,..} if text==&format!("Bt+01{extra}"))
+    );
 }

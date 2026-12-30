@@ -1,9 +1,9 @@
-use super::{Action, EditSession, InputKey, Key, PendingAction, Viewrs, egui, settings, text};
+use super::{Action, InputKey, Key, PendingAction, Viewrs, egui, settings, text};
 use crate::ui::{
     chrome,
     icons::Icon,
     theme::{EDGE_MARGIN, GlassTheme, ISLAND_GAP, PILL_HEIGHT},
-    widgets::{glass_island, icon_button, matte_card},
+    widgets::{glass_island, icon_button},
 };
 use egui::{Rect, vec2};
 
@@ -64,7 +64,7 @@ pub(super) fn surface(
         .rect
 }
 
-fn separator(ui: &mut egui::Ui) {
+pub(super) fn separator(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(12., 24.), egui::Sense::hover());
     ui.painter().vline(
         rect.center().x,
@@ -74,7 +74,7 @@ fn separator(ui: &mut egui::Ui) {
 }
 
 impl Viewrs {
-    fn in_editor(&self) -> bool {
+    pub(super) fn in_editor(&self) -> bool {
         self.editing_pixels
             || self.annotating
             || self.pixel.active()
@@ -91,7 +91,11 @@ impl Viewrs {
         let loaded = self.viewer.current_image.is_some() || self.viewer.transition.is_some();
         let editing = self.in_editor();
         let wide = screen.width() >= 620.;
-        let right_width = if wide && loaded { 276. } else { 40. };
+        let right_width = if wide && loaded {
+            if editing { 212. } else { 276. }
+        } else {
+            40.
+        };
         let right = Rect::from_min_size(
             controls.left_top() - vec2(right_width + ISLAND_GAP, 0.),
             vec2(right_width, PILL_HEIGHT),
@@ -188,9 +192,13 @@ impl Viewrs {
         let area = surface(ui, "actions", right, alpha, glass_island(&theme), |ui| {
             ui.horizontal(|ui| {
                 if wide && loaded {
-                    self.mode_buttons(ui);
-                    separator(ui);
-                    self.output_icons(ui);
+                    if editing {
+                        self.edit_actions(ui);
+                    } else {
+                        self.mode_buttons(ui);
+                        separator(ui);
+                        self.output_icons(ui);
+                    }
                 }
                 let more = self.tool_button(ui, Icon::More, Key::More, popup, true);
                 egui::Popup::menu(&more).show(|ui| {
@@ -208,65 +216,9 @@ impl Viewrs {
             return;
         }
         if editing {
-            let rect = Rect::from_min_size(
-                left_start + vec2(0., PILL_HEIGHT + 8.),
-                vec2(screen.width() - 2. * EDGE_MARGIN, 90.),
-            );
-            let area = surface(
-                ui,
-                "editor-tools",
-                rect,
-                1.,
-                matte_card(&theme).inner_margin(5),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.;
-                    ui.horizontal(|ui| {
-                        if self
-                            .tool_button(ui, Icon::Back, Key::Browse, false, self.editable())
-                            .clicked()
-                        {
-                            self.set_annotating(ui.ctx(), false);
-                        }
-                        for (icon, key, redo, enabled) in [
-                            (
-                                Icon::Undo,
-                                Key::Undo,
-                                false,
-                                self.session().is_some_and(EditSession::can_undo),
-                            ),
-                            (
-                                Icon::Redo,
-                                Key::Redo,
-                                true,
-                                self.session().is_some_and(EditSession::can_redo),
-                            ),
-                        ] {
-                            if self
-                                .tool_button(ui, icon, key, false, self.editable() && enabled)
-                                .clicked()
-                            {
-                                self.history(ui.ctx(), redo);
-                            }
-                        }
-                        let compare = self.tool_button(
-                            ui,
-                            Icon::Original,
-                            Key::Compare,
-                            self.comparing,
-                            self.editable(),
-                        );
-                        if compare.enabled()
-                            && compare.is_pointer_button_down_on()
-                            && ui.input(|i| i.pointer.primary_down())
-                        {
-                            self.comparing = true;
-                        }
-                    });
-                    self.editing_controls(ui);
-                },
-            );
-            self.islands.push(area);
+            self.rail(ui);
         }
+        self.parameter_card(ui);
         self.bottom_islands(ui, action, alpha, editing);
         let areas = &self.islands;
         chrome::consume_pointer(ctx, |p| areas.iter().any(|r| r.contains(p)));
@@ -396,7 +348,7 @@ impl Viewrs {
         }
     }
 
-    fn mode_buttons(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn mode_buttons(&mut self, ui: &mut egui::Ui) {
         for (icon, key, active) in [
             (
                 Icon::Crop,
@@ -411,16 +363,14 @@ impl Viewrs {
                 .tool_button(ui, icon, key, active, self.editable())
                 .clicked()
             {
+                self.inspector.open = false;
                 match key {
-                    Key::EditTools => {
-                        self.set_annotating(ui.ctx(), false);
-                        if !self.annotation.editing() && !self.color.open {
-                            self.editing_pixels = !active;
-                        }
-                    }
-                    Key::AnnotationTools => self.set_annotating(ui.ctx(), !active),
-                    Key::ColorTools => self.begin_color(ui.ctx()),
-                    _ => self.toggle_picker(ui.ctx()),
+                    Key::EditTools if !active => self.begin_pixels(ui.ctx()),
+                    Key::AnnotationTools if !active => self.set_annotating(ui.ctx(), true),
+                    Key::ColorTools if !active => self.begin_color(ui.ctx()),
+                    Key::Picker if !active => self.toggle_picker(ui.ctx()),
+                    Key::ColorTools | Key::Picker => self.parameter_open = !self.parameter_open,
+                    _ => {}
                 }
             }
         }
@@ -460,7 +410,8 @@ impl Viewrs {
         let theme = GlassTheme::from_ui(ui);
         let screen = ctx.content_rect().shrink(EDGE_MARGIN);
         let mut bottom = screen.center_bottom();
-        let strip = self.filmstrip.expanded
+        let strip = !editing
+            && self.filmstrip.expanded
             && self.viewer.directory().is_some_and(|d| !d.is_empty())
             && !self.fullscreen;
         if strip {
@@ -496,18 +447,19 @@ impl Viewrs {
                 ui,
                 self.viewer.directory(),
                 self.viewer.directory_gen,
-                self.fullscreen,
+                self.fullscreen || editing,
                 self.language(),
             );
         }
         let extras = if !editing && screen.width() >= 488. {
             6
-        } else if screen.width() >= 360. {
+        } else if editing || screen.width() >= 360. {
             2
         } else {
             0
         };
-        let width = 284.
+        let show_pages = !editing || screen.width() >= 360.;
+        let width = if show_pages { 284. } else { 136. }
             + if extras == 0 {
                 0.
             } else {
@@ -516,29 +468,31 @@ impl Viewrs {
         let rect = egui::Align2::CENTER_BOTTOM.anchor_size(bottom, vec2(width, PILL_HEIGHT));
         let area = surface(ui, "navigation", rect, alpha, glass_island(&theme), |ui| {
             ui.horizontal(|ui| {
-                let dir = self.viewer.directory();
-                let total = dir.map_or(1, |d| d.len());
-                let page = self.viewer.displayed_position().unwrap_or(0) + 1;
-                let ready = total > 1 && !self.busy();
-                if self
-                    .tool_button(ui, Icon::Previous, Key::Previous, false, ready)
-                    .clicked()
-                {
-                    self.request(ui.ctx(), PendingAction::Navigate(InputKey::ArrowLeft));
+                if show_pages {
+                    let dir = self.viewer.directory();
+                    let total = dir.map_or(1, |d| d.len());
+                    let page = self.viewer.displayed_position().unwrap_or(0) + 1;
+                    let ready = total > 1 && !self.busy();
+                    if self
+                        .tool_button(ui, Icon::Previous, Key::Previous, false, ready)
+                        .clicked()
+                    {
+                        self.request(ui.ctx(), PendingAction::Navigate(InputKey::ArrowLeft));
+                    }
+                    let pages = format!("{page} / {total}");
+                    ui.add_sized(
+                        vec2(72., 32.),
+                        egui::Label::new(egui::RichText::new(&pages).monospace()).truncate(),
+                    )
+                    .on_hover_text(pages);
+                    if self
+                        .tool_button(ui, Icon::Next, Key::Next, false, ready)
+                        .clicked()
+                    {
+                        self.request(ui.ctx(), PendingAction::Navigate(InputKey::ArrowRight));
+                    }
+                    separator(ui);
                 }
-                let pages = format!("{page} / {total}");
-                ui.add_sized(
-                    vec2(72., 32.),
-                    egui::Label::new(egui::RichText::new(&pages).monospace()).truncate(),
-                )
-                .on_hover_text(pages);
-                if self
-                    .tool_button(ui, Icon::Next, Key::Next, false, ready)
-                    .clicked()
-                {
-                    self.request(ui.ctx(), PendingAction::Navigate(InputKey::ArrowRight));
-                }
-                separator(ui);
                 if self
                     .tool_button(ui, Icon::ZoomOut, Key::ZoomOut, false, true)
                     .clicked()
@@ -569,7 +523,7 @@ impl Viewrs {
             });
         });
         self.islands.push(area);
-        if self.has_playback_bar() {
+        if !editing && self.has_playback_bar() {
             bottom.y -= 48.;
             let rect = egui::Align2::CENTER_BOTTOM.anchor_size(bottom, vec2(252., PILL_HEIGHT));
             let area = surface(ui, "playback", rect, alpha, glass_island(&theme), |ui| {
@@ -654,8 +608,12 @@ impl Viewrs {
         ui.spacing_mut().item_spacing.x = 0.;
         if loaded && !wide {
             ui.horizontal(|ui| {
-                self.mode_buttons(ui);
-                self.output_icons(ui);
+                if self.in_editor() {
+                    self.edit_actions(ui);
+                } else {
+                    self.mode_buttons(ui);
+                    self.output_icons(ui);
+                }
             });
             let ready = self.editable() && !self.color.open && !self.comparing;
             if ui
@@ -676,7 +634,7 @@ impl Viewrs {
         }
         if loaded && (width < 516. || self.in_editor()) {
             ui.horizontal(|ui| {
-                if width < 388. {
+                if width < 388. && !self.in_editor() {
                     self.size_buttons(ui, action);
                 }
                 self.viewer_buttons(ui);
@@ -703,6 +661,13 @@ impl Viewrs {
             self.request(ui.ctx(), PendingAction::CloseTab(id));
         }
         if loaded {
+            if self.in_editor()
+                && ui
+                    .add_enabled(self.editable(), egui::Button::new(label(Key::Copy)))
+                    .clicked()
+            {
+                self.copy_image(ui.ctx());
+            }
             self.batch_button(ui);
             let ready = self.stars.ready()
                 && !self.viewer.loading()

@@ -149,9 +149,16 @@ impl Viewrs {
         }
         self.viewer.error = None;
         let applied = matches!(result, Ok(JobOutput::Pixels(_)));
+        let after_pixels = self.after_pixels.take();
         match result {
             Ok(JobOutput::Pixels(pixels)) => {
                 image.committed = true;
+                if let Some(after) = after_pixels {
+                    self.pixel = Default::default();
+                    if matches!(after, super::editor::AfterPixels::Finish) {
+                        self.editing_pixels = false;
+                    }
+                }
                 if let Some(work) = &image.session.working {
                     let size = work.state.pixels.size();
                     if image.session.size != size {
@@ -183,6 +190,9 @@ impl Viewrs {
                 self.success(ctx, exif_message(outcome.exif_status));
             }
             Err(error) => {
+                if self.pending.is_none() {
+                    self.pixel.restore_resize();
+                }
                 self.export = None;
                 self.viewer.error = Some(error);
             }

@@ -62,6 +62,11 @@ pub(crate) enum Icon {
     Highlighter,
     TextBox,
     Callout,
+    LayerUp,
+    LayerDown,
+    LayerTop,
+    LayerBottom,
+    Delete,
 }
 
 impl Icon {
@@ -74,6 +79,7 @@ impl Icon {
             let (x, y) = match self {
                 Next | Redo | RotateRight => (18 - x, y),
                 FlipVertical => (y, x),
+                LayerDown | LayerBottom => (x, 18 - y),
                 _ => (x, y),
             };
             origin + vec2(f32::from(x), f32::from(y))
@@ -105,6 +111,20 @@ impl Icon {
         };
 
         match self {
+            LayerUp | LayerDown | LayerTop | LayerBottom => {
+                if matches!(self, LayerTop | LayerBottom) {
+                    line((3, 2), (15, 2));
+                }
+                path(&[(4, 10), (9, 5), (14, 10)]);
+                line((9, 5), (9, 16));
+            }
+            Delete => {
+                line((2, 5), (16, 5));
+                path(&[(6, 5), (6, 2), (12, 2), (12, 5)]);
+                path(&[(4, 5), (5, 16), (13, 16), (14, 5)]);
+                line((8, 8), (8, 13));
+                line((10, 8), (10, 13));
+            }
             Minimize => line((3, 10), (15, 10)),
             Maximize => frame((3, 3), (15, 15), 1),
             Restore => {
@@ -445,6 +465,11 @@ mod tests {
             Highlighter,
             TextBox,
             Callout,
+            LayerUp,
+            LayerDown,
+            LayerTop,
+            LayerBottom,
+            Delete,
         ];
         let center = egui::pos2(32.0, 24.0);
         let grid = Rect::from_center_size(center, egui::Vec2::splat(ICON_GLYPH));

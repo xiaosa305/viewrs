@@ -1,3 +1,8 @@
+use crate::ui::{
+    icons::Icon,
+    theme::GlassTheme,
+    widgets::{delayed_tooltip, icon_button},
+};
 use eframe::egui::{self, Color32};
 use viewrs_annotate::AnnotationStyle;
 use viewrs_core::Language;
@@ -31,30 +36,95 @@ impl Default for Properties {
     }
 }
 
+impl Properties {
+    fn for_tool(tool: Tool) -> Self {
+        let mut defaults = Self::default();
+        if tool == Tool::Highlighter {
+            defaults.style.stroke = YELLOW;
+            defaults.style.stroke_width = 16.;
+        }
+        defaults
+    }
+}
+
+impl Tool {
+    fn button(self) -> (Icon, Key) {
+        match self {
+            Self::Select => (Icon::Select, Key::Select),
+            Self::Rectangle => (Icon::Rectangle, Key::Rectangle),
+            Self::RoundedRect => (Icon::RoundedRect, Key::RoundedRect),
+            Self::Ellipse => (Icon::Ellipse, Key::Ellipse),
+            Self::Line => (Icon::Line, Key::Line),
+            Self::Arrow => (Icon::Arrow, Key::Arrow),
+            Self::Freehand => (Icon::Freehand, Key::Freehand),
+            Self::Highlighter => (Icon::Highlighter, Key::Highlighter),
+            Self::TextBox => (Icon::TextBox, Key::TextBox),
+            Self::Callout => (Icon::Callout, Key::Callout),
+        }
+    }
+}
+
 impl AnnotationTools {
-    pub fn toolbar(&mut self, ui: &mut egui::Ui, lang: Language) {
-        for (tool, key) in [
-            (Tool::Select, Key::Select),
-            (Tool::Rectangle, Key::Rectangle),
-            (Tool::RoundedRect, Key::RoundedRect),
-            (Tool::Ellipse, Key::Ellipse),
-            (Tool::Line, Key::Line),
-            (Tool::Arrow, Key::Arrow),
-            (Tool::Freehand, Key::Freehand),
-            (Tool::Highlighter, Key::Highlighter),
-            (Tool::TextBox, Key::TextBox),
-            (Tool::Callout, Key::Callout),
+    pub fn card_open(&self) -> bool {
+        self.card && !self.editing() && (self.tool != Tool::Select || self.selected.is_some())
+    }
+
+    pub fn close_card(&mut self) {
+        self.card = false;
+        self.property_group = None;
+    }
+
+    pub fn card_title(&self) -> Key {
+        if self.tool == Tool::Select {
+            Key::AnnotationTools
+        } else {
+            self.tool.button().1
+        }
+    }
+
+    pub fn can_reset(&self) -> bool {
+        !self.editing()
+            && (self.drag.is_some()
+                || self.selected.is_some()
+                || (self.tool != Tool::Select
+                    && self.properties != Properties::for_tool(self.tool)))
+    }
+
+    pub fn reset(&mut self) {
+        if self.editing() {
+            return;
+        }
+        self.cancel_drag();
+        self.selected = None;
+        self.property_group = None;
+        self.properties = Properties::for_tool(self.tool);
+    }
+
+    pub fn rail(&mut self, ui: &mut egui::Ui, lang: Language) {
+        let theme = GlassTheme::from_ui(ui);
+        for tool in [
+            Tool::Select,
+            Tool::Rectangle,
+            Tool::RoundedRect,
+            Tool::Ellipse,
+            Tool::Line,
+            Tool::Arrow,
+            Tool::Freehand,
+            Tool::Highlighter,
+            Tool::TextBox,
+            Tool::Callout,
         ] {
-            if ui
-                .selectable_value(&mut self.tool, tool, text(lang, key))
-                .changed()
+            let (icon, key) = tool.button();
+            let active = self.tool == tool;
+            if icon_button(ui, &theme, icon, active, text(lang, key), None).clicked()
+                && !self.editing()
             {
-                self.selected = None;
-                self.cancel_drag();
-                self.properties = Properties::default();
-                if tool == Tool::Highlighter {
-                    self.properties.style.stroke = YELLOW;
-                    self.properties.style.stroke_width = 16.0;
+                if active {
+                    self.card = !self.card;
+                } else {
+                    self.tool = tool;
+                    self.reset();
+                    self.card = true;
                 }
             }
         }
@@ -130,57 +200,82 @@ impl AnnotationTools {
         ui.separator();
         let index = doc.annotations().iter().position(|a| a.id == item.id)?;
         let top = doc.annotations().len() - 1;
-        for (key, to) in [
-            (Key::LayerUp, (index + 1).min(top)),
-            (Key::LayerDown, index.saturating_sub(1)),
-            (Key::LayerTop, top),
-            (Key::LayerBottom, 0),
-        ] {
-            if ui
-                .add_enabled(to != index, egui::Button::new(text(lang, key)))
-                .clicked()
-            {
-                return Some(AnnotateCommand::reorder(item.id, to));
+        let theme = GlassTheme::from_ui(ui);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.;
+            for (icon, key, to) in [
+                (Icon::LayerUp, Key::LayerUp, (index + 1).min(top)),
+                (Icon::LayerDown, Key::LayerDown, index.saturating_sub(1)),
+                (Icon::LayerTop, Key::LayerTop, top),
+                (Icon::LayerBottom, Key::LayerBottom, 0),
+            ] {
+                if ui
+                    .add_enabled_ui(to != index, |ui| {
+                        icon_button(ui, &theme, icon, false, text(lang, key), None)
+                    })
+                    .inner
+                    .clicked()
+                {
+                    return Some(AnnotateCommand::reorder(item.id, to));
+                }
             }
-        }
-        ui.button(text(lang, Key::Delete))
+            icon_button(
+                ui,
+                &theme,
+                Icon::Delete,
+                false,
+                text(lang, Key::Delete),
+                None,
+            )
             .clicked()
             .then(|| AnnotateCommand::remove(item.id))
+        })
+        .inner
     }
 }
 
 impl Properties {
     fn show(&mut self, ui: &mut egui::Ui, lang: Language, tool: Tool, max_corner: f64) {
         let label = |key| text(lang, key);
-        let stroke = ui.label(label(Key::Stroke));
-        for (color, key) in [
-            (RED, Key::Red),
-            (YELLOW, Key::Yellow),
-            ([36, 122, 245, 255], Key::Blue),
-            ([0, 0, 0, 255], Key::Black),
-            ([255; 4], Key::White),
-        ] {
-            let [r, g, b, _] = color;
-            if ui
-                .add(
+        let theme = GlassTheme::from_ui(ui);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.;
+            let stroke = ui.label(label(Key::Stroke));
+            for (color, key) in [
+                (RED, Key::Red),
+                (YELLOW, Key::Yellow),
+                ([36, 122, 245, 255], Key::Blue),
+                ([0, 0, 0, 255], Key::Black),
+                ([255; 4], Key::White),
+            ] {
+                let [r, g, b, _] = color;
+                let swatch = ui.add(
                     egui::Button::new("")
-                        .min_size(egui::Vec2::splat(16.0))
+                        .min_size(egui::Vec2::splat(16.))
                         .fill(Color32::from_rgb(r, g, b)),
-                )
-                .on_hover_text(label(key))
-                .clicked()
+                );
+                swatch.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::Button,
+                        swatch.enabled(),
+                        self.style.stroke == color,
+                        label(key),
+                    )
+                });
+                delayed_tooltip(&swatch, &theme, label(key), None);
+                if swatch.clicked() {
+                    self.style.stroke = color;
+                }
+            }
+            let mut color = self.style.stroke;
+            if ui
+                .color_edit_button_srgba_unmultiplied(&mut color)
+                .labelled_by(stroke.id)
+                .changed()
             {
                 self.style.stroke = color;
             }
-        }
-        let mut color = self.style.stroke;
-        if ui
-            .color_edit_button_srgba_unmultiplied(&mut color)
-            .labelled_by(stroke.id)
-            .changed()
-        {
-            self.style.stroke = color;
-        }
+        });
         if matches!(
             tool,
             Tool::Rectangle | Tool::RoundedRect | Tool::Ellipse | Tool::TextBox | Tool::Callout
@@ -202,14 +297,16 @@ impl Properties {
             }
         }
         let mut number = |key, value: &mut f64, max: f64| {
-            let name = ui.label(label(key));
-            ui.add(
-                egui::DragValue::new(value)
-                    .speed(0.25)
-                    .range(0.1_f64.min(max)..=max)
-                    .clamp_existing_to_range(false),
-            )
-            .labelled_by(name.id);
+            ui.horizontal(|ui| {
+                let name = ui.label(label(key));
+                ui.add(
+                    egui::DragValue::new(value)
+                        .speed(0.25)
+                        .range(0.1_f64.min(max)..=max)
+                        .clamp_existing_to_range(false),
+                )
+                .labelled_by(name.id);
+            });
         };
         if tool != Tool::TextBox {
             number(Key::StrokeWidth, &mut self.style.stroke_width, 512.0);
@@ -220,18 +317,20 @@ impl Properties {
             Tool::Callout => number(Key::CalloutRadius, &mut self.radius, 1024.0),
             _ => {}
         }
-        let opacity = ui.label(label(Key::Opacity));
-        let mut percent = self.style.opacity * 100.0;
-        if ui
-            .add(
-                egui::DragValue::new(&mut percent)
-                    .range(0.0..=100.0)
-                    .suffix("%"),
-            )
-            .labelled_by(opacity.id)
-            .changed()
-        {
-            self.style.opacity = percent / 100.0;
-        }
+        ui.horizontal(|ui| {
+            let opacity = ui.label(label(Key::Opacity));
+            let mut percent = self.style.opacity * 100.0;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut percent)
+                        .range(0.0..=100.0)
+                        .suffix("%"),
+                )
+                .labelled_by(opacity.id)
+                .changed()
+            {
+                self.style.opacity = percent / 100.0;
+            }
+        });
     }
 }

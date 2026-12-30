@@ -120,6 +120,10 @@ impl Viewrs {
             return;
         }
         self.inspector.picking = enable;
+        if enable {
+            self.inspector.start_picking();
+            self.parameter_open = true;
+        }
         if enable
             && let Some(image) = &mut self.viewer.current_image
             && image.session.source.animated()
@@ -215,8 +219,11 @@ impl Viewrs {
     }
 
     pub(super) fn update_media(&mut self, ctx: &egui::Context) {
-        let editing =
-            self.annotating || self.pixel.active() || self.pixel.modal() || self.color.open;
+        let editing = self.annotating
+            || self.editing_pixels
+            || self.pixel.active()
+            || self.pixel.modal()
+            || self.color.open;
         if editing {
             self.freeze_media();
         }
@@ -357,6 +364,7 @@ impl Viewrs {
             Some(SnapshotAction::Copy) => self.copy_image(ctx),
             Some(SnapshotAction::Export(strip_only)) => self.export_with_policy(ctx, strip_only),
             Some(SnapshotAction::Tools(tools)) => {
+                self.editing_pixels = true;
                 self.pixel = tools;
                 self.freeze_media();
             }

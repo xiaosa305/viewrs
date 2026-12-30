@@ -16,6 +16,13 @@ pub(super) enum Background {
 }
 
 impl Background {
+    pub(super) fn fill(self, ui: &egui::Ui) -> Color32 {
+        match self {
+            Background::Checkerboard => crate::ui::theme::GlassTheme::from_ui(ui).canvas,
+            Background::Black => Color32::BLACK,
+            Background::White => Color32::WHITE,
+        }
+    }
     pub fn cycle(&mut self) {
         *self = match self {
             Self::Checkerboard => Self::Black,
@@ -305,12 +312,6 @@ impl Canvas {
         let (response, painter) =
             ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
         let canvas = response.rect;
-        let fill = match self.background {
-            Background::Checkerboard => crate::ui::theme::GlassTheme::from_ui(ui).canvas,
-            Background::Black => Color32::BLACK,
-            Background::White => Color32::WHITE,
-        };
-        painter.rect_filled(canvas, 0, fill);
         let Some(image) = image.filter(|_| canvas.is_positive()) else {
             return (response, None);
         };

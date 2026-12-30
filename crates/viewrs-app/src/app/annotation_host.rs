@@ -109,19 +109,6 @@ impl Viewrs {
         self.commit_text(ctx)
     }
 
-    pub(super) fn annotation_bar(&mut self, ui: &mut egui::Ui) {
-        let lang = self.language();
-        Self::tool_row(ui, "annotation", |ui| self.annotation.toolbar(ui, lang));
-        let command = Self::tool_row(ui, "annotation-properties", |ui| {
-            ui.set_min_height(ui.spacing().interact_size.y);
-            let doc = self.viewer.current_image.as_ref()?.session.annotations()?;
-            self.annotation.parameters(ui, lang, doc)
-        });
-        if let Some(command) = command {
-            self.annotate(ui.ctx(), command);
-        }
-    }
-
     pub(super) fn annotation_canvas(&mut self, ui: &mut egui::Ui, canvas: egui::Rect) {
         let interactive = self.editable()
             && ui.is_enabled()
