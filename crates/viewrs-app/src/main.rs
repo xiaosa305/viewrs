@@ -3,6 +3,7 @@
 mod app;
 mod i18n;
 mod platform;
+mod ui;
 #[cfg(test)]
 mod win_icon_res;
 
